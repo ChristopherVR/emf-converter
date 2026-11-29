@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 This file is generated from [Conventional Commits](https://www.conventionalcommits.org)
 by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [5.0.3](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.3) - 2026-11-29
+
+### Bug Fixes
+
+- **build:** Preserve Node canvas bundler directives ([1667bee](https://github.com/ChristopherVR/emf-converter/commit/1667beeb78a8466f957a23142879f793e5e83619))
+
 ## [5.0.2](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.2) - 2026-11-26
 
 ### Build & CI
