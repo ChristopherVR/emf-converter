@@ -12,6 +12,16 @@ export default defineConfig((options) => {
 	treeshake: true,
 	minify: !options.watch,
 	platform: 'neutral',
+	// Whitespace minification drops comments, including the bundler directives on
+	// the optional canvas import; put them back so consumer bundlers keep it external.
+	plugins: [{
+		name: 'restore-canvas-import-directives',
+		renderChunk(code) {
+			const restored = code.replace(/import\((['"])@napi-rs\/canvas\1\)/g,
+				'import(/* webpackIgnore: true */ /* @vite-ignore */ $1@napi-rs/canvas$1)');
+			return restored === code ? undefined : { code: restored };
+		},
+	}],
 	esbuildOptions(options) {
 		options.chunkNames = 'node-chunks/[name]-[hash]';
 	},
