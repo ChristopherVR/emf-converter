@@ -1,6 +1,6 @@
 {
 	"name": "@binwangcn/emf-converter",
-	"version": "5.0.3",
+	"version": "5.1.0",
 	"description": "Convert EMF/WMF metafile binaries to PNG, JPEG or WebP data URLs, SVG (markup, data URL, React/JSX) or PDF",
 	"keywords": [
 		"canvas",

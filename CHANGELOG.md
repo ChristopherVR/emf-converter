@@ -4,6 +4,16 @@ All notable changes to this project are documented here.
 This file is generated from [Conventional Commits](https://www.conventionalcommits.org)
 by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [5.1.0](https://github.com/binwangcn/emf-converter/releases/tag/v5.1.0) - 2026-11-30
+
+### Features
+
+- **canvas:** Allow selecting the canvas backend ([b17207b](https://github.com/binwangcn/emf-converter/commit/b17207bb1381c3b5224a52dc361d95a54feb9fd8))
+
+### Build & CI
+
+- Publish fork as @binwangcn/emf-converter ([e131633](https://github.com/binwangcn/emf-converter/commit/e1316332d4f3ab1d6b0de36b4ea446dfe878f76c))
+
 ## [5.0.3](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.3) - 2026-11-29
 
 ### Bug Fixes
