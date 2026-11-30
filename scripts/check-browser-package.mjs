@@ -1,6 +1,6 @@
 // Run after building. Pass a Vite entry path to check another installed version.
 import assert from 'node:assert/strict';
-import { cp, mkdtemp, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -9,12 +9,16 @@ import { gzipSync } from 'node:zlib';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const root = await realpath(await mkdtemp(join(tmpdir(), 'emf-browser-')));
-const pkg = join(root, 'node_modules/emf-converter');
-await cp(join(repo, 'dist'), join(pkg, 'dist'), { recursive: true });
-await cp(join(repo, 'package.json'), join(pkg, 'package.json'));
+const { name: PACKAGE_NAME } = JSON.parse(await readFile(join(repo, 'package.json'), 'utf8'));
+const PACKAGE_SPEC = JSON.stringify(PACKAGE_NAME);
+const LITE_SPEC = JSON.stringify(`${PACKAGE_NAME}/lite`);
+const packageDir = join(root, 'node_modules', ...PACKAGE_NAME.split('/'));
+await mkdir(dirname(packageDir), { recursive: true });
+await cp(join(repo, 'dist'), join(packageDir, 'dist'), { recursive: true });
+await cp(join(repo, 'package.json'), join(packageDir, 'package.json'));
 await writeFile(join(root, 'package.json'), '{"type":"module"}');
 await writeFile(join(root, 'index.html'), '<script type="module" src="/main.js"></script>');
-await writeFile(join(root, 'main.js'), 'import { loadSystemFonts } from "emf-converter"; import { convertMetafileToDataUrl } from "emf-converter/lite"; console.log(loadSystemFonts(), convertMetafileToDataUrl);');
+await writeFile(join(root, 'main.js'), `import { loadSystemFonts } from ${PACKAGE_SPEC}; import { convertMetafileToDataUrl } from ${LITE_SPEC}; console.log(loadSystemFonts(), convertMetafileToDataUrl);`);
 
 const fixtureDir = join(repo, 'src/__fixtures__/gdi');
 const johabPath = join(root, 'johab.wmf');
@@ -32,7 +36,7 @@ Buffer.from('22006adde458674a9d9bd48eb881a53d', 'hex').copy(curve, curveGuidOffs
 await writeFile(curvePath, curve);
 let outputReference;
 for (const mode of ['module', 'commonjs']) {
-	const load = mode === 'module' ? 'await import("emf-converter")' : 'require("emf-converter")';
+	const load = mode === 'module' ? `await import(${PACKAGE_SPEC})` : `require(${PACKAGE_SPEC})`;
 	const code = `void (async () => {
 		const api = ${load};
 		const { default: assert } = await import('node:assert/strict');
@@ -69,23 +73,23 @@ for (const mode of ['module', 'commonjs']) {
 // The lite entry resolves in both formats; with no canvas it returns null rather than throwing.
 for (const mode of ['module', 'commonjs']) {
 	const code = mode === 'module'
-		? 'import * as lite from "emf-converter/lite"; console.log(Object.keys(lite).sort().join(), await lite.convertMetafileToDataUrl(new Uint8Array(8)));'
-		: 'const lite = require("emf-converter/lite"); lite.convertMetafileToDataUrl(new Uint8Array(8)).then(x => console.log(Object.keys(lite).sort().join(), x));';
+		? `import * as lite from ${LITE_SPEC}; console.log(Object.keys(lite).sort().join(), await lite.convertMetafileToDataUrl(new Uint8Array(8)));`
+		: `const lite = require(${LITE_SPEC}); lite.convertMetafileToDataUrl(new Uint8Array(8)).then(x => console.log(Object.keys(lite).sort().join(), x));`;
 	const output = execFileSync(process.execPath, ['--conditions=browser', '--input-type=' + mode, '-e', code], { cwd: root });
 	assert.equal(output.toString().trim(), 'DEFAULT_DPI_SCALE,convertMetafileToDataUrl,convertMetafileToImageData,getMetafileInfo null');
 }
-const browserChunks = await readdir(join(pkg, 'dist/browser-chunks'));
+const browserChunks = await readdir(join(packageDir, 'dist/browser-chunks'));
 for (const name of ['browser.js', 'browser.mjs', 'lite.js', 'lite.mjs', ...browserChunks.map((file) => `browser-chunks/${file}`)]) {
-	const source = await readFile(join(pkg, 'dist', name), 'utf8');
+	const source = await readFile(join(packageDir, 'dist', name), 'utf8');
 	assert.doesNotMatch(source, /import\s*\([^)]*['"](?:@napi-rs\/canvas|node:)/);
 }
 // Both Node entry formats must preserve the directives for consumer bundlers.
-const nodeChunks = await readdir(join(pkg, 'dist/node-chunks'));
+const nodeChunks = await readdir(join(packageDir, 'dist/node-chunks'));
 for (const extension of ['.js', '.mjs']) {
 	const files = ['index' + extension, ...nodeChunks
 		.filter(name => name.endsWith(extension))
 		.map(name => `node-chunks/${name}`)];
-	const sources = await Promise.all(files.map(name => readFile(join(pkg, 'dist', name), 'utf8')));
+	const sources = await Promise.all(files.map(name => readFile(join(packageDir, 'dist', name), 'utf8')));
 	const canvasImports = sources.flatMap(source =>
 		source.match(/import\(\s*(?:\/\*[^*]*\*\/\s*)*['"]@napi-rs\/canvas['"]\s*\)/g) ?? []);
 	assert.equal(canvasImports.length, 1, `expected an optional canvas import in Node ${extension}`);
@@ -95,7 +99,7 @@ for (const extension of ['.js', '.mjs']) {
 const { createServer, build } = await import(process.argv[2] ? pathToFileURL(resolve(process.argv[2])).href : 'vite');
 // Vite's HTML plugin uses cwd as well as root; keep both on the same Windows drive.
 process.chdir(root);
-const server = await createServer({ root, configFile: false, logLevel: 'error', server: { port: 0 }, optimizeDeps: { include: ['emf-converter', 'emf-converter/lite'] } });
+const server = await createServer({ root, configFile: false, logLevel: 'error', server: { port: 0 }, optimizeDeps: { include: [PACKAGE_NAME, `${PACKAGE_NAME}/lite`] } });
 try {
 	await server.listen();
 	const address = server.httpServer.address();
@@ -103,7 +107,8 @@ try {
 	const main = await fetch(base + '/main.js');
 	assert.equal(main.status, 200);
 	const transformed = await main.text();
-	const dep = transformed.match(/"([^"\n]*\/deps\/emf-converter\.js[^"\n]*)"/);
+	const optimizedName = PACKAGE_NAME.replace('/', '_');
+	const dep = transformed.match(new RegExp(`"([^"\\n]*/deps/${optimizedName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.js[^"\\n]*)"`));
 	assert.ok(dep, transformed);
 	const bundled = await fetch(base + dep[1]);
 	assert.equal(bundled.status, 200, await bundled.text());
@@ -113,7 +118,7 @@ try {
 }
 
 for (const name of ['convertMetafileToDataUrl', 'convertMetafileToImageData']) {
-	await writeFile(join(root, 'main.js'), `import { ${name} } from 'emf-converter'; globalThis.convert = ${name};`);
+	await writeFile(join(root, 'main.js'), `import { ${name} } from ${PACKAGE_SPEC}; globalThis.convert = ${name};`);
 	const { output } = await build({ root, configFile: false, logLevel: 'error', build: { write: false } });
 	const chunks = new Map(output.filter((item) => item.type === 'chunk').map((chunk) => [chunk.fileName, chunk]));
 	const loaded = new Set();

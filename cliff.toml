@@ -10,7 +10,7 @@ This file is generated from [Conventional Commits](https://www.conventionalcommi
 by [git-cliff](https://git-cliff.org); do not edit it by hand.\n
 """
 body = """
-{% set repo = "https://github.com/ChristopherVR/emf-converter" %}\
+{% set repo = "https://github.com/binwangcn/emf-converter" %}\
 {% if version %}\
     ## [{{ version | trim_start_matches(pat="v") }}]({{ repo }}/releases/tag/{{ version }}) - {{ timestamp | date(format="%Y-%m-%d") }}
 {% else %}\
@@ -56,5 +56,5 @@ sort_commits = "oldest"
 tag_pattern = "v[0-9]*.[0-9]*.[0-9]*"
 
 [remote.github]
-owner = "ChristopherVR"
+owner = "binwangcn"
 repo = "emf-converter"

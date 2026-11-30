@@ -36,7 +36,7 @@ First-round validation: **206 test files, 7,095 tests passed**. Library/document
 
 The probes also retain evidence of an existing translucent-clamp limitation: GDI+ can write premultiplied colour channels greater than alpha, which the current straight-RGBA intermediate cannot represent. Opaque clamp controls pass; arbitrary translucent clamp output is not claimed as exact. Text, some effects, transformed gradients, and sampling coordinate ties remain priorities in [Parity log](./parity-log.md).
 
-Reproducible standalone generators and environment manifests accompany the new tests; see the [fixture generator documentation](https://github.com/ChristopherVR/emf-converter/blob/main/scripts/gdi-fixtures/README.md). Existing references were not regenerated or replaced.
+Reproducible standalone generators and environment manifests accompany the new tests; see the [fixture generator documentation](https://github.com/binwangcn/emf-converter/blob/main/scripts/gdi-fixtures/README.md). Existing references were not regenerated or replaced.
 
 ## Text follow-up
 

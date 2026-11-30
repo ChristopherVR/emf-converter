@@ -14,7 +14,7 @@ hero:
       link: /api
     - theme: alt
       text: GitHub
-      link: https://github.com/ChristopherVR/emf-converter
+      link: https://github.com/binwangcn/emf-converter
 
 features:
   - title: EMF, EMF+ and WMF
@@ -44,7 +44,7 @@ import {
 	convertMetafileToPdf,
 	convertMetafileToSvg,
 	convertMetafileToWebpDataUrl,
-} from 'emf-converter';
+} from '@binwangcn/emf-converter';
 
 const buffer: ArrayBuffer = await file.arrayBuffer();
 

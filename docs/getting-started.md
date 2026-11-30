@@ -15,19 +15,19 @@ Metafiles are recorded GDI and GDI+ drawing calls. They are common in Office doc
 ::: code-group
 
 ```sh [npm]
-npm install emf-converter
+npm install @binwangcn/emf-converter
 ```
 
 ```sh [pnpm]
-pnpm add emf-converter
+pnpm add @binwangcn/emf-converter
 ```
 
 ```sh [yarn]
-yarn add emf-converter
+yarn add @binwangcn/emf-converter
 ```
 
 ```sh [bun]
-bun add emf-converter
+bun add @binwangcn/emf-converter
 ```
 
 :::
@@ -56,7 +56,7 @@ If neither is available, PNG, JPEG or WebP conversion of a drawing with text ret
 ## First conversion
 
 ```ts
-import { convertMetafileToDataUrl } from 'emf-converter';
+import { convertMetafileToDataUrl } from '@binwangcn/emf-converter';
 
 const buffer: ArrayBuffer = /* contents of an .emf or .wmf file */;
 const png = await convertMetafileToDataUrl(buffer);
@@ -69,7 +69,7 @@ Reading a file in Node.js. A `Buffer` can be passed straight to any conversion f
 
 ```ts
 import { readFile } from 'node:fs/promises';
-import { convertMetafileToSvg } from 'emf-converter';
+import { convertMetafileToSvg } from '@binwangcn/emf-converter';
 
 const bytes = await readFile('drawing.emf');
 const svg = await convertMetafileToSvg(bytes);
@@ -79,7 +79,7 @@ To write the converted file itself, use `convertMetafile`, which returns the byt
 
 ```ts
 import { readFile, writeFile } from 'node:fs/promises';
-import { convertMetafile } from 'emf-converter';
+import { convertMetafile } from '@binwangcn/emf-converter';
 
 const image = await convertMetafile(await readFile('drawing.emf'), { format: 'webp' });
 if (image) {

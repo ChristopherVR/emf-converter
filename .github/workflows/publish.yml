@@ -1,26 +1,25 @@
 name: Publish to npm
 
-# On every push to main: build + test, compute the next semver version from the
-# Conventional Commits since the last tag (git-cliff), write it into
-# package.json, regenerate CHANGELOG.md, commit + tag, publish to npm via OIDC
-# trusted publishing (with provenance), and cut a GitHub release whose body is
-# the new changelog section.
+# Manual release workflow: run it from Actions -> Publish to npm (or
+# workflow_dispatch). It builds + tests, computes the next semver version from
+# the Conventional Commits since the last tag (git-cliff), writes it into
+# package.json, regenerates CHANGELOG.md, commits + tags, publishes to npm via
+# OIDC trusted publishing (with provenance), and cuts a GitHub release whose
+# body is the new changelog section.
 #
 # The version is derived from history, not from package.json. You do not bump
 # it by hand. breaking change -> major, feat -> minor, anything else -> patch.
 # If nothing conventional landed since the last tag, a patch release is still
-# cut, so every push to main ships.
+# cut.
 #
 # The release commit is pushed with GITHUB_TOKEN and marked [skip ci]; pushes
 # made with GITHUB_TOKEN do not retrigger workflows, so this does not loop.
 #
 # Auth: OIDC trusted publishing, no secrets. Configure a trusted publisher on
-# npmjs.com: GitHub Actions; owner ChristopherVR; repo emf-converter; workflow
+# npmjs.com: GitHub Actions; owner binwangcn; repo emf-converter; workflow
 # publish.yml; environment npm. Requires a public repo.
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       bump:
@@ -42,7 +41,6 @@ env:
 
 jobs:
   publish:
-    if: ${{ !contains(github.event.head_commit.message, '[skip ci]') }}
     runs-on: ubuntu-latest
     environment: npm
     steps:
@@ -114,8 +112,9 @@ jobs:
               ;;
           esac
 
-          if [ "$(npm view "emf-converter@${VERSION}" version 2>/dev/null || true)" = "$VERSION" ]; then
-            echo "emf-converter@${VERSION} is already on npm, skipping release."
+          PKG_NAME="$(node -p "require('./package.json').name")"
+          if [ "$(npm view "${PKG_NAME}@${VERSION}" version 2>/dev/null || true)" = "$VERSION" ]; then
+            echo "${PKG_NAME}@${VERSION} is already on npm, skipping release."
             echo "release=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi

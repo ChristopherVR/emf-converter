@@ -1,5 +1,5 @@
 {
-	"name": "emf-converter",
+	"name": "@binwangcn/emf-converter",
 	"version": "5.0.3",
 	"description": "Convert EMF/WMF metafile binaries to PNG, JPEG or WebP data URLs, SVG (markup, data URL, React/JSX) or PDF",
 	"keywords": [
@@ -18,15 +18,21 @@
 		"windows-metafile",
 		"wmf"
 	],
-	"homepage": "https://github.com/ChristopherVR/emf-converter",
+	"homepage": "https://github.com/binwangcn/emf-converter",
 	"bugs": {
-		"url": "https://github.com/ChristopherVR/emf-converter/issues"
+		"url": "https://github.com/binwangcn/emf-converter/issues"
 	},
 	"license": "Apache-2.0",
 	"author": "ChristopherVR",
+	"contributors": [
+		"Wang Bin <wangbin@uniwyse.com>"
+	],
 	"repository": {
 		"type": "git",
-		"url": "https://github.com/ChristopherVR/emf-converter.git"
+		"url": "git+https://github.com/binwangcn/emf-converter.git"
+	},
+	"publishConfig": {
+		"access": "public"
 	},
 	"files": [
 		"dist/",

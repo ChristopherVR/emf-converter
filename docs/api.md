@@ -1,6 +1,6 @@
 # API
 
-All functions are named exports of `emf-converter`.
+All functions are named exports of `@binwangcn/emf-converter`.
 
 ## MetafileInput
 
@@ -87,7 +87,7 @@ Overrides the canvas backend that automatic detection would choose. The setting 
 | `'software'` | Only the built-in pure-JavaScript rasteriser, which cannot draw text. |
 
 ```ts
-import { convertMetafileToDataUrl, setCanvasBackend } from 'emf-converter';
+import { convertMetafileToDataUrl, setCanvasBackend } from '@binwangcn/emf-converter';
 
 setCanvasBackend('node');
 const png = await convertMetafileToDataUrl(emfBytes);
@@ -279,10 +279,10 @@ Reads the header and records without rendering, and returns `null` for an invali
 | `description`        | `string \| null`                         | The EMF header's application and document names. |
 | `truncated`          | `boolean`                                | `true` when the record limit was hit or the stream ends in a damaged record. |
 
-## emf-converter/lite
+## @binwangcn/emf-converter/lite
 
 ```ts
-import { convertMetafileToDataUrl, convertMetafileToImageData, DEFAULT_DPI_SCALE } from 'emf-converter/lite';
+import { convertMetafileToDataUrl, convertMetafileToImageData, DEFAULT_DPI_SCALE } from '@binwangcn/emf-converter/lite';
 type LiteConvertOptions = Omit<EmfConvertOptions, 'fonts' | 'fontSmoothing'>;
 function convertMetafileToDataUrl(buffer: MetafileInput, options?: LiteConvertOptions): Promise<string | null>;
 function convertMetafileToImageData(buffer: MetafileInput, options?: LiteConvertOptions): Promise<RgbaImage | null>;

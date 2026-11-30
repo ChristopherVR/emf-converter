@@ -35,7 +35,7 @@ export default defineConfig({
 			{ text: 'Demo', link: '/#live-demo' },
 			{
 				text: 'Changelog',
-				link: 'https://github.com/ChristopherVR/emf-converter/blob/main/CHANGELOG.md',
+				link: 'https://github.com/binwangcn/emf-converter/blob/main/CHANGELOG.md',
 			},
 		],
 		sidebar: [
@@ -58,8 +58,8 @@ export default defineConfig({
 			},
 		],
 		socialLinks: [
-			{ icon: 'github', link: 'https://github.com/ChristopherVR/emf-converter' },
-			{ icon: 'npm', link: 'https://www.npmjs.com/package/emf-converter' },
+			{ icon: 'github', link: 'https://github.com/binwangcn/emf-converter' },
+			{ icon: 'npm', link: 'https://www.npmjs.com/package/@binwangcn/emf-converter' },
 		],
 		search: { provider: 'local' },
 		footer: {

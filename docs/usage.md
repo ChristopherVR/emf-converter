@@ -5,7 +5,7 @@ All conversion functions take the raw file bytes and detect EMF or WMF from the 
 ## PNG
 
 ```ts
-import { convertMetafileToDataUrl } from 'emf-converter';
+import { convertMetafileToDataUrl } from '@binwangcn/emf-converter';
 
 const png = await convertMetafileToDataUrl(buffer);
 // "data:image/png;base64,iVBORw0KGgo..."
@@ -25,7 +25,7 @@ By default, PNG output reproduces the aliased edges that Windows GDI draws. EMF+
 ## JPEG
 
 ```ts
-import { convertMetafileToJpegDataUrl } from 'emf-converter';
+import { convertMetafileToJpegDataUrl } from '@binwangcn/emf-converter';
 
 const jpeg = await convertMetafileToJpegDataUrl(buffer);
 // "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ..."
@@ -39,7 +39,7 @@ JPEG output is the PNG rendering (same options, same backends) encoded by the bu
 ## WebP
 
 ```ts
-import { convertMetafileToWebpDataUrl } from 'emf-converter';
+import { convertMetafileToWebpDataUrl } from '@binwangcn/emf-converter';
 
 const webp = await convertMetafileToWebpDataUrl(buffer);
 // "data:image/webp;base64,UklGR..."
@@ -53,7 +53,7 @@ WebP output is the PNG rendering (same options, same backends) encoded by the bu
 ## SVG
 
 ```ts
-import { convertMetafileToSvg, convertMetafileToSvgDataUrl } from 'emf-converter';
+import { convertMetafileToSvg, convertMetafileToSvgDataUrl } from '@binwangcn/emf-converter';
 
 const markup = await convertMetafileToSvg(buffer);
 // '<svg xmlns="http://www.w3.org/2000/svg" width="..." height="..." viewBox="...">...</svg>'
@@ -72,7 +72,7 @@ Raster operations that read the destination (the 256 ROP3 codes, bitwise ROP2 mo
 
 ```tsx
 import { createElement, useEffect, useState, type ReactNode } from 'react';
-import { convertMetafileToSvgTree, svgTreeToReact } from 'emf-converter';
+import { convertMetafileToSvgTree, svgTreeToReact } from '@binwangcn/emf-converter';
 
 export function Metafile({ buffer }: { buffer: ArrayBuffer }) {
 	const [svg, setSvg] = useState<ReactNode>(null);
@@ -98,7 +98,7 @@ export function Metafile({ buffer }: { buffer: ArrayBuffer }) {
 
 ```ts
 import { writeFileSync } from 'node:fs';
-import { convertMetafileToSvgTree, svgTreeToJsx } from 'emf-converter';
+import { convertMetafileToSvgTree, svgTreeToJsx } from '@binwangcn/emf-converter';
 
 const tree = await convertMetafileToSvgTree(buffer, { idPrefix: 'logo-' });
 writeFileSync('Logo.tsx', svgTreeToJsx(tree!, { componentName: 'Logo' }));
@@ -116,7 +116,7 @@ Converted SVGs use generated ids for clip paths and gradients. When more than on
 Text rendering depends on the fonts used. Pass the font files a metafile uses in the `fonts` option to draw text the way Windows GDI does. TrueType (`.ttf`, `.ttc`) and Windows raster fonts (`.fon`, `.fnt`) are supported.
 
 ```ts
-import { convertMetafileToDataUrl, loadSystemFonts } from 'emf-converter';
+import { convertMetafileToDataUrl, loadSystemFonts } from '@binwangcn/emf-converter';
 
 const fonts = await loadSystemFonts(); // Node.js only. Reuse the array across conversions.
 const png = await convertMetafileToDataUrl(buffer, { fonts });
@@ -141,7 +141,7 @@ SVG output always keeps text as `<text>` elements. With `fonts`, the elements ca
 ## PDF
 
 ```ts
-import { convertMetafileToPdf, loadSystemFonts } from 'emf-converter';
+import { convertMetafileToPdf, loadSystemFonts } from '@binwangcn/emf-converter';
 
 const fonts = await loadSystemFonts(); // Node.js only
 const pdf = await convertMetafileToPdf(buffer, { fonts, title: 'Drawing' });
@@ -155,7 +155,7 @@ Text is real text. With `fonts`, the matching TrueType face is embedded as a sub
 ## Raw RGBA pixels
 
 ```ts
-import { convertMetafileToImageData } from 'emf-converter';
+import { convertMetafileToImageData } from '@binwangcn/emf-converter';
 
 const image = await convertMetafileToImageData(buffer);
 // { data: Uint8ClampedArray, width, height }
@@ -168,7 +168,7 @@ This is the same rendering the PNG output encodes, without the encoding step. `d
 `getMetafileInfo` reads the header and records without rendering, so you can see what a file contains before converting it:
 
 ```ts
-import { getMetafileInfo } from 'emf-converter';
+import { getMetafileInfo } from '@binwangcn/emf-converter';
 
 const info = await getMetafileInfo(buffer);
 // info.format: 'emf' | 'emf+' | 'emf+dual' | 'wmf'
@@ -201,14 +201,14 @@ When the signal aborts, the promise rejects with `signal.reason` (an `AbortError
 
 The full browser build loads embedded image decoders, the exact text engine, and Windows color data when a conversion needs them. A production Vite app that imports only `convertMetafileToDataUrl` loads about 179 kB gzip through its first ordinary PNG conversion. Files that need additional decoders or color tables load extra chunks.
 
-If you serve the package files directly, deploy `dist/browser-chunks/` beside the browser entry file and preserve their relative paths. For a Node deployment that copies the compiled files, keep `dist/node-chunks/` beside the Node entry files. Package managers and bundlers resolve these files when you import `emf-converter` normally.
+If you serve the package files directly, deploy `dist/browser-chunks/` beside the browser entry file and preserve their relative paths. For a Node deployment that copies the compiled files, keep `dist/node-chunks/` beside the Node entry files. Package managers and bundlers resolve these files when you import `@binwangcn/emf-converter` normally.
 
 ## Choosing the canvas backend
 
 By default the converter uses the first available canvas: `OffscreenCanvas`, then `HTMLCanvasElement`, then `@napi-rs/canvas` in Node.js, then the built-in software rasteriser. Call `setCanvasBackend()` before converting to override that process-wide:
 
 ```ts
-import { convertMetafileToDataUrl, setCanvasBackend } from 'emf-converter';
+import { convertMetafileToDataUrl, setCanvasBackend } from '@binwangcn/emf-converter';
 
 // Electron renderer or jsdom: use the native Node backend despite the DOM canvas.
 setCanvasBackend('node');
@@ -222,10 +222,10 @@ The modes are `'auto'` (default), `'node'`, `'browser'` and `'software'`; `getCa
 
 ## Lite browser build
 
-For a browser app that only needs a PNG preview and cares about bundle size, import from `emf-converter/lite`:
+For a browser app that only needs a PNG preview and cares about bundle size, import from `@binwangcn/emf-converter/lite`:
 
 ```ts
-import { convertMetafileToDataUrl } from 'emf-converter/lite';
+import { convertMetafileToDataUrl } from '@binwangcn/emf-converter/lite';
 
 const png = await convertMetafileToDataUrl(buffer, { fontFamilyMap: { 'MS Mincho': 'Noto Serif JP' } });
 ```
