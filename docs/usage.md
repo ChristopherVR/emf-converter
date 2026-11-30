@@ -203,6 +203,23 @@ The full browser build loads embedded image decoders, the exact text engine, and
 
 If you serve the package files directly, deploy `dist/browser-chunks/` beside the browser entry file and preserve their relative paths. For a Node deployment that copies the compiled files, keep `dist/node-chunks/` beside the Node entry files. Package managers and bundlers resolve these files when you import `emf-converter` normally.
 
+## Choosing the canvas backend
+
+By default the converter uses the first available canvas: `OffscreenCanvas`, then `HTMLCanvasElement`, then `@napi-rs/canvas` in Node.js, then the built-in software rasteriser. Call `setCanvasBackend()` before converting to override that process-wide:
+
+```ts
+import { convertMetafileToDataUrl, setCanvasBackend } from 'emf-converter';
+
+// Electron renderer or jsdom: use the native Node backend despite the DOM canvas.
+setCanvasBackend('node');
+const png = await convertMetafileToDataUrl(emfBytes);
+
+// Deterministic tests with no native canvas:
+setCanvasBackend('software');
+```
+
+The modes are `'auto'` (default), `'node'`, `'browser'` and `'software'`; `getCanvasBackend()` returns the current one. Forcing `'node'` or `'browser'` makes that backend a requirement: when it is unavailable, conversions that need a canvas return `null` after one warning instead of falling back. Use `'auto'` when you want the fallback chain. See the [API reference](./api.md#setcanvasbackend--getcanvasbackend) for details.
+
 ## Lite browser build
 
 For a browser app that only needs a PNG preview and cares about bundle size, import from `emf-converter/lite`:

@@ -22,6 +22,7 @@ vi.mock<typeof import('./emf-canvas-helpers')>(import('./emf-canvas-helpers'), (
 	createCanvas: vi.fn<(...args: unknown[]) => Generator<void, unknown>>(),
 	canvasGetImageData: vi.fn<(...args: unknown[]) => Generator<void, unknown>>(),
 	ensureNodeCanvasModule: vi.fn<() => Promise<null>>().mockResolvedValue(null),
+	isCanvasBackendAvailable: vi.fn<() => boolean>(() => true),
 	decodeDeferredImageBytes: vi.fn<() => Promise<null>>().mockResolvedValue(null),
 	DEFAULT_DPI_SCALE: 2,
 }));

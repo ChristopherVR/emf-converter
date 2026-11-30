@@ -49,7 +49,12 @@ export {
 export { convertMetafileToPdf, type PdfConvertOptions } from './pdf-convert';
 export { svgTreeToPdf, type PdfOptions, type PdfDecodedImage } from './pdf-svg';
 export type { MetafileInput } from './metafile-input';
-export { DEFAULT_DPI_SCALE } from './emf-canvas-helpers';
+export {
+	DEFAULT_DPI_SCALE,
+	setCanvasBackend,
+	getCanvasBackend,
+	type CanvasBackend,
+} from './emf-canvas-helpers';
 export { loadSystemFonts, type LoadSystemFontsOptions } from './load-system-fonts';
 export {
 	svgTreeToString,

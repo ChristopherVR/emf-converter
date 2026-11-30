@@ -35,6 +35,7 @@ import {
 	canvasGetImageData,
 	canvasPutImageData,
 	createTempCanvas,
+	getCanvasBackendGeneration,
 	rop2Paint,
 	type Drawable,
 	type Rop2ColorTransform,
@@ -232,6 +233,8 @@ export interface Scratch {
 	ctx: CanvasContext;
 	w: number;
 	h: number;
+	/** Backend generation that created this canvas; a mismatch discards it. */
+	generation: number;
 }
 
 /**
@@ -250,6 +253,10 @@ let cachedScratch: Scratch | null = null;
  * otherwise freshly created. `null` when the backend cannot create one.
  */
 export function acquireScratch(w: number, h: number): Scratch | null {
+	const generation = getCanvasBackendGeneration();
+	if (cachedScratch && cachedScratch.generation !== generation) {
+		cachedScratch = null;
+	}
 	let scratch = cachedScratch && cachedScratch.w >= w && cachedScratch.h >= h ? cachedScratch : null;
 	if (!scratch) {
 		const cw = Math.max(w, cachedScratch?.w ?? 0);
@@ -259,7 +266,7 @@ export function acquireScratch(w: number, h: number): Scratch | null {
 		if (!created) {
 			return null;
 		}
-		scratch = { canvas: created.canvas, ctx: created.ctx, w: cacheable ? cw : w, h: cacheable ? ch : h };
+		scratch = { canvas: created.canvas, ctx: created.ctx, w: cacheable ? cw : w, h: cacheable ? ch : h, generation };
 		if (cacheable) {
 			cachedScratch = scratch;
 		}

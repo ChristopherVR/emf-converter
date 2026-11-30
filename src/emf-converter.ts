@@ -32,6 +32,7 @@ import {
 	decodeDeferredImageBytes,
 	decodeImageBytesBuiltIn,
 	ensureNodeCanvasModule,
+	isCanvasBackendAvailable,
 	usingSoftwareCanvas,
 	DEFAULT_DPI_SCALE,
 	type Drawable,
@@ -868,6 +869,10 @@ async function renderRaster(
 	// Resolve (and cache) the optional Node.js canvas backend once, up front,
 	// before any synchronous replay work begins.
 	await ensureNodeCanvasModule();
+	if (!isCanvasBackendAvailable()) {
+		emfWarn(`${caller}: the forced canvas backend is unavailable`);
+		return null;
+	}
 	if (recursionDepth > MAX_METAFILE_RECURSION) {
 		emfWarn(`${caller}: recursion depth ${recursionDepth} exceeds limit ${MAX_METAFILE_RECURSION}`);
 		return null;
@@ -1107,6 +1112,10 @@ export async function replayToSvgContext(
 	const budget = budgetFor(options as InternalOptions);
 	budget?.check();
 	await ensureNodeCanvasModule();
+	if (!isCanvasBackendAvailable()) {
+		emfWarn('replayToSvgContext: the forced canvas backend is unavailable');
+		return null;
+	}
 	if (recursionDepth > MAX_METAFILE_RECURSION) {
 		return null;
 	}

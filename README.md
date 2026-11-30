@@ -41,6 +41,8 @@ No required dependencies:
 
   Without either, PNG/JPEG/WebP conversion of a drawing that contains text returns `null` rather than an image missing its text.
 
+- **Choosing a backend**: the detection above is a default. Call `setCanvasBackend('node' | 'browser' | 'software' | 'auto')` before converting to override it process-wide, for example to force `@napi-rs/canvas` in Electron or jsdom, where a browser canvas would otherwise win. Forcing a backend that is unavailable makes conversions that need a canvas return `null` after one warning; it never silently falls back.
+
 ## Quick start
 
 ```typescript
@@ -373,6 +375,35 @@ page. The defaults are `1252` and `437`; explicit text charsets are unchanged.
 | `fontFamilyMap`      | `Record<string, string>`              | None              | Without `fonts`: maps Windows face names (case-insensitive) to locally available fonts, e.g. `{ calibri: 'Carlito' }` |
 | `signal`             | `AbortSignal`                         | None              | Cancels the conversion: the promise rejects with `signal.reason` when it aborts (see [Cancellation](#cancellation)) |
 | `timeoutMs`          | `number`                              | None              | Rejects with a `DOMException` named `TimeoutError` after this many milliseconds |
+
+### `setCanvasBackend(backend)` / `getCanvasBackend()`
+
+```ts
+type CanvasBackend = 'auto' | 'node' | 'browser' | 'software';
+
+function setCanvasBackend(backend: CanvasBackend): void;
+function getCanvasBackend(): CanvasBackend;
+```
+
+Overrides the automatic canvas detection process-wide. Call it before starting a conversion; the current mode is returned by `getCanvasBackend()` and defaults to `'auto'`.
+
+| Mode | Canvas used |
+| --- | --- |
+| `'auto'` | `OffscreenCanvas`, else `HTMLCanvasElement`, else `@napi-rs/canvas` in Node.js, else the built-in rasteriser |
+| `'node'` | Only `@napi-rs/canvas`, even when `document` or `OffscreenCanvas` exists |
+| `'browser'` | Only `OffscreenCanvas` or `HTMLCanvasElement` |
+| `'software'` | Only the built-in pure-JavaScript rasteriser (cannot draw text) |
+
+```ts
+import { convertMetafileToDataUrl, setCanvasBackend } from 'emf-converter';
+
+// Electron renderer / jsdom: prefer the native Node backend over the DOM canvas.
+setCanvasBackend('node');
+
+const png = await convertMetafileToDataUrl(emfBytes);
+```
+
+If `'node'` or `'browser'` is forced and that backend is unavailable, conversions that need a canvas return `null` and print one warning; `auto` is the only mode with a fallback. Switching modes clears the cached detection, so for example `'browser'` followed by `'auto'` re-resolves the Node backend.
 
 ### `convertMetafileToJpegDataUrl(buffer, options?)`
 

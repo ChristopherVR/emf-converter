@@ -68,6 +68,33 @@ OEM values are `437`, `737`, `775`, `850`, `852`, `855`, `858`, `860`–`863`,
 `865`, `866`, `874`, `932`, `936`, `949` and `950`; other values fall back to `437`.
 The converter does not infer these values from the file bytes or browser language.
 
+## setCanvasBackend / getCanvasBackend
+
+```ts
+type CanvasBackend = 'auto' | 'node' | 'browser' | 'software';
+
+function setCanvasBackend(backend: CanvasBackend): void;
+function getCanvasBackend(): CanvasBackend;
+```
+
+Overrides the canvas backend that automatic detection would choose. The setting is process-wide (the optional Node canvas module and the capability probes are cached), so call it before starting a conversion; changing it re-resolves the backend, retrying the Node module when the new mode can use it. `getCanvasBackend()` returns the configured mode, `'auto'` by default.
+
+| Mode | Canvas used |
+| --- | --- |
+| `'auto'` | `OffscreenCanvas`, else `HTMLCanvasElement`, else `@napi-rs/canvas` in Node.js, else the built-in pure-JavaScript rasteriser. |
+| `'node'` | Only `@napi-rs/canvas`, even where `document` or `OffscreenCanvas` exists (Electron, jsdom). |
+| `'browser'` | Only `OffscreenCanvas` or `HTMLCanvasElement`. |
+| `'software'` | Only the built-in pure-JavaScript rasteriser, which cannot draw text. |
+
+```ts
+import { convertMetafileToDataUrl, setCanvasBackend } from 'emf-converter';
+
+setCanvasBackend('node');
+const png = await convertMetafileToDataUrl(emfBytes);
+```
+
+Forcing `'node'` or `'browser'` makes that backend a requirement: if it is unavailable, conversions that need a canvas (PNG, JPEG, WebP, RGBA, and SVG's raster mirror) return `null` after one warning, and the converter does not fall back to another backend. `'auto'` is the only mode with a fallback chain. An unknown mode throws a `TypeError`.
+
 ## convertMetafileToJpegDataUrl
 
 ```ts

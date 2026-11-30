@@ -51,64 +51,215 @@ type NodeCanvasModule = typeof import('@napi-rs/canvas');
  */
 let nodeCanvasModule: NodeCanvasModule | null | undefined;
 
+/** The canvas implementation the converter should use. */
+export type CanvasBackend = 'auto' | 'node' | 'browser' | 'software';
+
+/** The configured backend; `auto` reproduces the capability detection. */
+let canvasBackend: CanvasBackend = 'auto';
+
+/** The backend whose unavailability warning has already been printed. */
+let warnedBackend: CanvasBackend | null = null;
+
+/**
+ * Bumped whenever the canvas implementation can change (mode switch or the
+ * Node module becoming available). Caches that hold canvases or `ImageData`
+ * compare it and discard entries created by another backend.
+ */
+let backendGeneration = 0;
+
+/** Identifies the current canvas implementation generation; see {@link setCanvasBackend}. */
+export function getCanvasBackendGeneration(): number {
+	return backendGeneration;
+}
+
+/** A concrete backend selected for the current mode, or `null` when forced-unavailable. */
+type CanvasBackendKind = 'node' | 'offscreen' | 'html' | 'software';
+
+/** The browser canvas API present in this runtime, if any. */
+function browserCanvasKind(): 'offscreen' | 'html' | null {
+	if (typeof OffscreenCanvas !== 'undefined') {
+		return 'offscreen';
+	}
+	if (typeof document !== 'undefined') {
+		return 'html';
+	}
+	return null;
+}
+
+/**
+ * Resolves the configured mode to the backend that will actually be used.
+ * `auto` keeps the historical order: OffscreenCanvas, HTMLCanvasElement,
+ * `@napi-rs/canvas`, then the built-in software rasteriser. Forcing `node`
+ * or `browser` never falls back to another backend: `null` means the forced
+ * backend is unavailable.
+ */
+function resolveCanvasBackendKind(): CanvasBackendKind | null {
+	switch (canvasBackend) {
+		case 'software':
+			return 'software';
+		case 'node':
+			return nodeCanvasModule ? 'node' : null;
+		case 'browser':
+			return browserCanvasKind();
+		default: {
+			const browser = browserCanvasKind();
+			if (browser) {
+				return browser;
+			}
+			return nodeCanvasModule ? 'node' : 'software';
+		}
+	}
+}
+
+/**
+ * Selects the canvas implementation used by subsequent conversions.
+ *
+ * The choice is process-wide (the optional Node canvas module and the
+ * capability probes are cached at module level), so call this before
+ * starting a conversion. Changing the mode re-resolves the backend, and a
+ * cached "not available" result is retried when the new mode can use the
+ * Node backend.
+ *
+ * - `'auto'` (default): browser/worker canvas when available, else
+ *   `@napi-rs/canvas` in Node.js, else the built-in software rasteriser.
+ * - `'node'`: always `@napi-rs/canvas`, even where `document` or
+ *   `OffscreenCanvas` exists (Electron, jsdom). If the package cannot be
+ *   loaded, conversions that need a canvas return `null` after one warning.
+ * - `'browser'`: `OffscreenCanvas`, else `document.createElement('canvas')`.
+ *   Where neither exists, conversions that need a canvas return `null`
+ *   after one warning.
+ * - `'software'`: always the built-in pure-JavaScript rasteriser, which
+ *   cannot draw text.
+ *
+ * @param backend - The backend to use.
+ * @throws TypeError when `backend` is not one of the four modes.
+ */
+export function setCanvasBackend(backend: CanvasBackend): void {
+	if (backend !== 'auto' && backend !== 'node' && backend !== 'browser' && backend !== 'software') {
+		throw new TypeError(`unknown canvas backend: ${String(backend)}`);
+	}
+	if (backend === canvasBackend) {
+		return;
+	}
+	canvasBackend = backend;
+	// A loaded module stays cached (browser/software modes simply do not use
+	// it). Only a null result that may have been a skip must be retried when
+	// the new mode allows the Node backend.
+	if ((backend === 'auto' || backend === 'node') && nodeCanvasModule === null) {
+		nodeCanvasModule = undefined;
+	}
+	warnedBackend = null;
+	backendGeneration++;
+}
+
+/** The backend configured by {@link setCanvasBackend} (`'auto'` by default). */
+export function getCanvasBackend(): CanvasBackend {
+	return canvasBackend;
+}
+
+/** Prints the forced-backend failure once per mode (the debug logger is silent by default). */
+function warnBackendUnavailable(): void {
+	if (warnedBackend === canvasBackend) {
+		return;
+	}
+	warnedBackend = canvasBackend;
+	if (canvasBackend === 'node') {
+		console.warn(
+			'[emf-converter] canvas backend "node" is forced but @napi-rs/canvas is not available in this runtime or build; ' +
+				'conversions that need a canvas return null. Install @napi-rs/canvas or call setCanvasBackend("auto").',
+		);
+	} else if (canvasBackend === 'browser') {
+		console.warn(
+			'[emf-converter] canvas backend "browser" is forced but neither OffscreenCanvas nor document is available; ' +
+				'conversions that need a canvas return null. Call setCanvasBackend("auto") for the software fallback.',
+		);
+	}
+}
+
 /**
  * Attempts to dynamically import `@napi-rs/canvas`, caching the outcome
- * (including failure) so the attempt is made at most once per process.
+ * (including failure) so the attempt is made at most once per mode.
  *
- * Skips the attempt entirely when a browser/worker canvas API is present
- * (`OffscreenCanvas` or `document`), since the Node backend is only needed
- * as a last resort in plain Node.js with no DOM and no Worker.
+ * `auto` skips the attempt when a browser/worker canvas API is present
+ * (`OffscreenCanvas` or `document`) and outside Node.js. `node` skips those
+ * probes and loads the package even where a browser canvas exists; when it
+ * cannot be loaded the conversion fails rather than silently falling back.
  *
  * Must be awaited once, before any synchronous replay work begins, so that
  * the synchronous {@link createCanvas} / {@link createTempCanvas} calls made
  * deep inside record replay can consult the already-resolved cache.
  */
 export async function ensureNodeCanvasModule(): Promise<NodeCanvasModule | null> {
+	// Browser and software modes never use the Node module. Do not overwrite
+	// a cached module: switching back to `auto`/`node` can reuse it.
+	if (canvasBackend === 'browser' || canvasBackend === 'software') {
+		return null;
+	}
 	if (nodeCanvasModule !== undefined) {
 		return nodeCanvasModule;
 	}
-	if (typeof OffscreenCanvas !== 'undefined' || typeof document !== 'undefined') {
-		nodeCanvasModule = null;
-		return nodeCanvasModule;
-	}
-	if (typeof process === 'undefined' || !process.versions?.node) {
-		nodeCanvasModule = null;
-		return nodeCanvasModule;
+	if (canvasBackend === 'auto') {
+		if (typeof OffscreenCanvas !== 'undefined' || typeof document !== 'undefined') {
+			nodeCanvasModule = null;
+			return nodeCanvasModule;
+		}
+		if (typeof process === 'undefined' || !process.versions?.node) {
+			nodeCanvasModule = null;
+			return nodeCanvasModule;
+		}
 	}
 	try {
 		nodeCanvasModule = await loadNodeCanvasModule();
+		if (nodeCanvasModule) {
+			backendGeneration++;
+		} else {
+			warnBackendUnavailable();
+		}
 	} catch {
-		emfWarn(
-			'createCanvas: no OffscreenCanvas/document and @napi-rs/canvas is not installed. ' +
-				'Using the built-in software rasteriser instead, which cannot draw text: PNG output of a metafile with text needs ' +
-					'the package (`npm install @napi-rs/canvas`); SVG output does not.',
-		);
 		nodeCanvasModule = null;
+		if (canvasBackend === 'node') {
+			warnBackendUnavailable();
+		} else {
+			emfWarn(
+				'createCanvas: no OffscreenCanvas/document and @napi-rs/canvas is not installed. ' +
+					'Using the built-in software rasteriser instead, which cannot draw text: PNG output of a metafile with text needs ' +
+						'the package (`npm install @napi-rs/canvas`); SVG output does not.',
+			);
+		}
 	}
 	return nodeCanvasModule;
 }
 
-/** True once {@link ensureNodeCanvasModule} has resolved to a usable module. */
+/** True once {@link ensureNodeCanvasModule} has resolved to a usable module in an allowed mode. */
 export function isNodeCanvasBackendReady(): boolean {
-	return !softwareOnly && !!nodeCanvasModule;
+	return (canvasBackend === 'auto' || canvasBackend === 'node') && !!nodeCanvasModule;
 }
 
-let softwareOnly = false;
+/** True when the configured backend can create a canvas (never false in `auto`). */
+export function isCanvasBackendAvailable(): boolean {
+	const kind = resolveCanvasBackendKind();
+	if (kind === null) {
+		warnBackendUnavailable();
+		return false;
+	}
+	return true;
+}
 
 /**
  * Test hook: while `true`, every canvas this module creates is the pure-
  * JavaScript {@link SoftwareRasterCanvas} and images are decoded only by
  * the built-in decoders, exactly as in plain Node.js without
  * `@napi-rs/canvas`, even where a real backend exists (so one test run can
- * compare the two). Not exported from the package.
+ * compare the two). Not exported from the package. Equivalent to
+ * `setCanvasBackend('software')` / `setCanvasBackend('auto')`.
  */
 export function setSoftwareCanvasOnly(on: boolean): void {
-	softwareOnly = on;
+	setCanvasBackend(on ? 'software' : 'auto');
 }
 
-/** True when no real canvas backend is in use (none exists, or {@link setSoftwareCanvasOnly}). */
+/** True when the built-in pure-JavaScript rasteriser will be used for new canvases. */
 export function usingSoftwareCanvas(): boolean {
-	return softwareOnly || (typeof OffscreenCanvas === 'undefined' && typeof document === 'undefined' && !nodeCanvasModule);
+	return resolveCanvasBackendKind() === 'software';
 }
 
 // ---------------------------------------------------------------------------
@@ -191,8 +342,9 @@ export function createCanvas(
 } | null {
 	const { w, h, scaleX, scaleY } = computeSurfaceSize(width, height, maxWidth, maxHeight, dpiScale, maxCanvasDimension);
 
+	const kind = resolveCanvasBackendKind();
 	try {
-		if (usingSoftwareCanvas()) {
+		if (kind === 'software') {
 			// No canvas implementation at all (plain Node.js without
 			// @napi-rs/canvas): the pure-JavaScript rasteriser stands in. It
 			// draws everything but text glyphs; see `software-raster.ts`.
@@ -201,7 +353,7 @@ export function createCanvas(
 			return { canvas: soft as unknown as AnyCanvas, ctx: soft.ctx as unknown as CanvasContext, scaleX, scaleY };
 		}
 
-		if (typeof OffscreenCanvas !== 'undefined') {
+		if (kind === 'offscreen') {
 			emfLog(
 				`createCanvas: using OffscreenCanvas ${w}×${h}, scale=(${scaleX.toFixed(3)},${scaleY.toFixed(3)})`,
 			);
@@ -214,7 +366,7 @@ export function createCanvas(
 			return { canvas, ctx, scaleX, scaleY };
 		}
 
-		if (typeof document !== 'undefined') {
+		if (kind === 'html') {
 			emfLog(
 				`createCanvas: using HTMLCanvasElement ${w}×${h}, scale=(${scaleX.toFixed(3)},${scaleY.toFixed(3)})`,
 			);
@@ -229,7 +381,7 @@ export function createCanvas(
 			return { canvas, ctx, scaleX, scaleY };
 		}
 
-		if (nodeCanvasModule) {
+		if (kind === 'node' && nodeCanvasModule) {
 			emfLog(
 				`createCanvas: using @napi-rs/canvas ${w}×${h}, scale=(${scaleX.toFixed(3)},${scaleY.toFixed(3)})`,
 			);
@@ -242,8 +394,9 @@ export function createCanvas(
 			return { canvas, ctx, scaleX, scaleY };
 		}
 
+		warnBackendUnavailable();
 		emfWarn(
-			'createCanvas: no OffscreenCanvas, no document, and no @napi-rs/canvas, cannot create canvas',
+			'createCanvas: no usable canvas backend for the configured mode (OffscreenCanvas, document, @napi-rs/canvas)',
 		);
 		return null;
 	} catch (err) {
@@ -264,11 +417,12 @@ export function createTempCanvas(
 	}
 	width = Math.max(1, Math.min(Math.floor(width), MAX_CANVAS_DIMENSION));
 	height = Math.max(1, Math.min(Math.floor(height), MAX_CANVAS_DIMENSION));
-	if (softwareOnly) {
+	const kind = resolveCanvasBackendKind();
+	if (kind === 'software') {
 		const soft = new SoftwareRasterCanvas(width, height);
 		return { canvas: soft as unknown as AnyCanvas, ctx: soft.ctx as unknown as CanvasContext };
 	}
-	if (typeof OffscreenCanvas !== 'undefined') {
+	if (kind === 'offscreen') {
 		const canvas = new OffscreenCanvas(width, height);
 		const ctx = canvas.getContext('2d', READBACK);
 		if (!ctx) {
@@ -276,7 +430,7 @@ export function createTempCanvas(
 		}
 		return { canvas, ctx };
 	}
-	if (typeof document !== 'undefined') {
+	if (kind === 'html') {
 		const canvas = document.createElement('canvas');
 		canvas.width = width;
 		canvas.height = height;
@@ -286,7 +440,7 @@ export function createTempCanvas(
 		}
 		return { canvas, ctx };
 	}
-	if (nodeCanvasModule) {
+	if (kind === 'node' && nodeCanvasModule) {
 		const canvas = nodeCanvasModule.createCanvas(width, height);
 		const ctx = canvas.getContext('2d');
 		if (!ctx) {
@@ -294,10 +448,8 @@ export function createTempCanvas(
 		}
 		return { canvas, ctx };
 	}
-	// No canvas implementation at all: the pure-JavaScript rasteriser
-	// (`software-raster.ts`) implements the whole Canvas 2D API but text.
-	const soft = new SoftwareRasterCanvas(width, height);
-	return { canvas: soft as unknown as AnyCanvas, ctx: soft.ctx as unknown as CanvasContext };
+	warnBackendUnavailable();
+	return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -700,6 +852,15 @@ export async function decodeDeferredImageBytes(
 	// decoded here because canvas backends refuse the former and convert the latter differently.
 	const family = jpegFamily(new Uint8Array(bytes));
 	if (family === 'unsupported') return null;
+	if (canvasBackend === 'node' && !nodeCanvasModule) {
+		// Forced Node mode must not quietly decode through the browser path.
+		warnBackendUnavailable();
+		return null;
+	}
+	if (canvasBackend === 'browser' && !browserCanvasKind()) {
+		warnBackendUnavailable();
+		return null;
+	}
 	if (usingSoftwareCanvas()) {
 		// Bundled decoders provide pixels without a native canvas backend.
 		const pixels = await decodeImageBytesBuiltIn(new Uint8Array(bytes));
@@ -812,23 +973,36 @@ export function canvasCreatePattern(
 }
 
 /**
- * Constructs an `ImageData` in whichever backend is active: the global DOM /
- * worker constructor when present, otherwise `@napi-rs/canvas`'s own class
- * (plain Node.js has no global `ImageData`, so every decoded DIB used to throw
- * there and fail the whole conversion). When neither exists, a plain
- * `{ data, width, height }` object is returned.
+ * Constructs an `ImageData` in whichever backend is active. Forced `node`
+ * mode uses `@napi-rs/canvas`'s class even where a DOM `ImageData` exists
+ * (Electron, jsdom); `software` mode uses the global constructor when
+ * present and otherwise a structurally identical plain object; `auto` keeps
+ * the historical order (global DOM/worker constructor, then
+ * `@napi-rs/canvas`, then a plain object). Plain Node.js has no global
+ * `ImageData`, so every decoded DIB used to throw there and fail the whole
+ * conversion.
  */
 export function createImageDataCompat(data: Uint8ClampedArray, width: number, height: number): ImageData {
-	if (typeof ImageData !== 'undefined') {
-		return new ImageData(data as Uint8ClampedArray<ArrayBuffer>, width, height);
-	}
-	if (nodeCanvasModule) {
+	const fromNodeModule = (): ImageData | null => {
+		if (!nodeCanvasModule) {
+			return null;
+		}
 		const Ctor = nodeCanvasModule.ImageData as unknown as new (
 			data: Uint8ClampedArray,
 			width: number,
 			height: number,
 		) => ImageData;
 		return new Ctor(data, width, height);
+	};
+	if (canvasBackend === 'node') {
+		return fromNodeModule() ?? ({ data, width, height, colorSpace: 'srgb' } as unknown as ImageData);
+	}
+	if (typeof ImageData !== 'undefined') {
+		return new ImageData(data as Uint8ClampedArray<ArrayBuffer>, width, height);
+	}
+	const nodeImageData = canvasBackend === 'software' ? null : fromNodeModule();
+	if (nodeImageData) {
+		return nodeImageData;
 	}
 	// No canvas implementation (SVG output in plain Node.js): a structurally
 	// identical plain object serves every consumer in this package.
