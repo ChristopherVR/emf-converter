@@ -5,7 +5,7 @@
  * Object creation/selection records are delegated to ./emf-gdi-object-handlers.
  */
 
-import { reapplyClipRegion } from './emf-clip-region';
+import { reapplyGdiClip } from './emf-gdi-clip-records';
 import {
 	EMR_SAVEDC,
 	EMR_RESTOREDC,
@@ -66,7 +66,7 @@ export function handleEmfGdiStateRecord(
 				rCtx.clipSaveDepth--;
 			}
 			rCtx.clipStack ??= [];
-			rCtx.clipStack.push({ region: rCtx.clipRegion ?? null });
+			rCtx.clipStack.push({ region: rCtx.clipRegion ?? null, metaRegion: rCtx.metaRegion ?? null });
 			rCtx.mappingStack ??= [];
 			rCtx.mappingStack.push({
 				mapMode: rCtx.mapMode,
@@ -78,9 +78,7 @@ export function handleEmfGdiStateRecord(
 			});
 			rCtx.stateStack.push(cloneState(state));
 			ctx.save();
-			if (rCtx.clipRegion) {
-				reapplyClipRegion(rCtx, rCtx.clipRegion);
-			}
+			reapplyGdiClip(rCtx);
 			return true;
 		}
 		case EMR_RESTOREDC: {
@@ -117,9 +115,8 @@ export function handleEmfGdiStateRecord(
 					ctx.restore();
 					// Restore the clip that was active when the DC was saved.
 					rCtx.clipRegion = clipSnapshot?.region ?? null;
-					if (rCtx.clipRegion) {
-						reapplyClipRegion(rCtx, rCtx.clipRegion);
-					}
+					rCtx.metaRegion = clipSnapshot?.metaRegion ?? null;
+					reapplyGdiClip(rCtx);
 				}
 			}
 			return true;

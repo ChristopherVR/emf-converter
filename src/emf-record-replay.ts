@@ -9,7 +9,6 @@ import {
 	EMR_HEADER,
 	EMR_EOF,
 	EMR_COMMENT,
-	EMR_SETMETARGN,
 	EMR_SETICMMODE,
 	EMR_SETLAYOUT,
 	EMR_SAVEDC,
@@ -263,7 +262,6 @@ export function* replayEmfRecordsSteps(
 
 		// Ignored records: safe to skip
 		if (
-			recType === EMR_SETMETARGN ||
 			recType === EMR_SETICMMODE ||
 			recType === EMR_SETLAYOUT ||
 			recType === EMR_HEADER

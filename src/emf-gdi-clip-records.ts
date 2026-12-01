@@ -9,18 +9,21 @@
 
 import {
 	combineClip,
+	combineClipRegions,
 	rectClipShape,
 	rectsClipShape,
 	reapplyClipRegion,
 	translateClipRegion,
 	type ClipCombineOp,
 	type ClipShape,
+	type ClipRegion,
 } from './emf-clip-region';
 import {
 	EMR_INTERSECTCLIPRECT,
 	EMR_EXTSELECTCLIPRGN,
 	EMR_EXCLUDECLIPRECT,
 	EMR_OFFSETCLIPRGN,
+	EMR_SETMETARGN,
 } from './emf-constants';
 import {
 	gmx,
@@ -34,6 +37,15 @@ import {
 } from './emf-gdi-coord';
 import { emfLog } from './emf-logging';
 import type { EmfGdiReplayCtx } from './emf-types';
+
+/** GDI paints inside the intersection of its application clip and its meta region. */
+export function effectiveGdiClip(rCtx: EmfGdiReplayCtx): ClipRegion {
+	return combineClipRegions(rCtx.metaRegion ?? null, rCtx.clipRegion ?? null, 'intersect').region;
+}
+
+export function reapplyGdiClip(rCtx: EmfGdiReplayCtx): void {
+	reapplyClipRegion(rCtx, effectiveGdiClip(rCtx));
+}
 
 /**
  * Combine the tracked clip region with a new device-space shape and rebuild
@@ -56,7 +68,7 @@ export function gdiCombineClip(rCtx: EmfGdiReplayCtx, shape: ClipShape, op: Clip
 		emfLog(`gdiCombineClip: '${op}' approximated (region exceeds the scanline domain)`);
 	}
 	rCtx.clipRegion = res.region;
-	reapplyClipRegion(rCtx, res.region);
+	reapplyGdiClip(rCtx);
 }
 
 function readClipRectShape(rCtx: EmfGdiReplayCtx, dataOff: number): ClipShape {
@@ -115,7 +127,7 @@ function handleExtSelectClipRgn(rCtx: EmfGdiReplayCtx, dataOff: number, recSize:
 		// A null region is only meaningful with RGN_COPY: reset to no clip.
 		if (op === 'replace') {
 			rCtx.clipRegion = null;
-			reapplyClipRegion(rCtx, null);
+			reapplyGdiClip(rCtx);
 			emfLog('EMR_EXTSELECTCLIPRGN: RGN_COPY with empty region: clip reset');
 		}
 		return true;
@@ -176,7 +188,7 @@ function handleOffsetClipRgn(rCtx: EmfGdiReplayCtx, dataOff: number, recSize: nu
 			const ox = Math.round(gmw(rCtx, dx) / px) * px;
 			const oy = Math.round(gmh(rCtx, dy) / py) * py;
 			rCtx.clipRegion = translateClipRegion(rCtx.clipRegion, ox, oy);
-			reapplyClipRegion(rCtx, rCtx.clipRegion);
+			reapplyGdiClip(rCtx);
 			emfLog(`EMR_OFFSETCLIPRGN: clip translated by (${dx},${dy}) logical units`);
 		}
 	}
@@ -190,6 +202,12 @@ export function handleEmfGdiClipRecord(
 	recSize: number,
 ): boolean {
 	switch (recType) {
+		case EMR_SETMETARGN:
+			// Promote the current intersection and clear only the application clip.
+			// The effective clip is unchanged until the next clip operation.
+			rCtx.metaRegion = effectiveGdiClip(rCtx);
+			rCtx.clipRegion = null;
+			return true;
 		case EMR_INTERSECTCLIPRECT:
 			return handleIntersectClipRect(rCtx, dataOff, recSize);
 		case EMR_EXTSELECTCLIPRGN:

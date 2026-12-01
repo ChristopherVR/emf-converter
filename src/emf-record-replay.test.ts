@@ -7,11 +7,16 @@ import {
 	EMR_RECTANGLE,
 	EMR_SETBRUSHORGEX,
 	EMR_SETMETARGN,
+	EMR_INTERSECTCLIPRECT,
+	EMR_EXTSELECTCLIPRGN,
+	EMR_SAVEDC,
+	EMR_RESTOREDC,
 	EMR_SETICMMODE,
 	EMR_SETLAYOUT,
 	EMFPLUS_SIGNATURE,
 } from './emf-constants';
 import { replayEmfRecords } from './emf-record-replay';
+import { SoftwareRasterCanvas } from './software-raster';
 import type { EmfBounds } from './emf-types';
 
 // ---------------------------------------------------------------------------
@@ -142,7 +147,7 @@ describe('emf-record-replay', () => {
 			expect(ctx.fillRect as ReturnType<typeof vi.fn>).not.toHaveBeenCalled();
 		});
 
-		it('skips ignored record types (SETBRUSHORGEX, SETMETARGN, SETICMMODE, SETLAYOUT, HEADER)', () => {
+		it('handles informational and empty state records', () => {
 			const records = [
 				{ type: EMR_SETBRUSHORGEX, size: 8 },
 				{ type: EMR_SETMETARGN, size: 8 },
@@ -154,6 +159,31 @@ describe('emf-record-replay', () => {
 			// Should not throw
 			const result = replayEmfRecords(view, ctx, defaultBounds(), 500, 500);
 			expect(result).toStrictEqual([]);
+		});
+
+		it('keeps a promoted meta clip through clip reset and restores it with the DC', () => {
+			const record = (type: number, ...words: number[]) => ({
+				type,
+				size: 8 + words.length * 4,
+				writer: (view: DataView, offset: number) => {
+					words.forEach((word, index) => view.setInt32(offset + 8 + index * 4, word, true));
+				},
+			});
+			const view = buildEmf([
+				record(EMR_INTERSECTCLIPRECT, 0, 0, 10, 20),
+				record(EMR_SETMETARGN),
+				record(EMR_SAVEDC),
+				record(EMR_INTERSECTCLIPRECT, 0, 0, 4, 20),
+				record(EMR_SETMETARGN),
+				record(EMR_EXTSELECTCLIPRGN, 0, 5),
+				record(EMR_RECTANGLE, 1, 1, 19, 9),
+				record(EMR_RESTOREDC, -1),
+				record(EMR_RECTANGLE, 1, 11, 19, 19),
+			]);
+			const canvas = new SoftwareRasterCanvas(20, 20);
+			replayEmfRecords(view, canvas.ctx as never, { left: 0, top: 0, right: 19, bottom: 19 }, 20, 20);
+			const alpha = (x: number, y: number) => canvas.ctx.getImageData(x, y, 1, 1).data[3];
+			expect([alpha(2, 4), alpha(7, 4), alpha(7, 15), alpha(14, 15)]).toEqual([255, 0, 255, 0]);
 		});
 
 		it('handles EMR_RECTANGLE by delegating to draw handler', () => {

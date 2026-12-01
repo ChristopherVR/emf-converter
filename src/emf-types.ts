@@ -1353,7 +1353,8 @@ export interface EmfGdiReplayCtx {
 	 */
 	clipRegion?: ClipRegion;
 	/** Saved clip regions parallel to {@link stateStack} (EMR_SAVEDC). */
-	clipStack?: Array<{ region: ClipRegion }>;
+	metaRegion?: ClipRegion;
+	clipStack?: Array<{ region: ClipRegion; metaRegion: ClipRegion }>;
 	/** Logical bounding rectangle from the EMF header. */
 	bounds: EmfBounds;
 	/** Output canvas width in pixels. */

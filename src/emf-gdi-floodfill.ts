@@ -26,6 +26,7 @@
 import { canvasGetImageData } from './emf-canvas-helpers';
 import { scanlineCombineRegions } from './emf-clip-scanline';
 import { EMR_EXTFLOODFILL } from './emf-constants';
+import { effectiveGdiClip } from './emf-gdi-clip-records';
 import { paletteEntries, resolveColorRefRgb } from './emf-gdi-palette';
 import { paintSpansDeferred } from './emf-gdi-raster-paint';
 import { brushPaint, fixPoint } from './emf-gdi-raster-shapes';
@@ -40,11 +41,12 @@ const FLOODFILLSURFACE = 1;
 /** A mask of the canvas pixels inside the clip region (all of them without a clip). */
 function clipMask(rCtx: EmfGdiReplayCtx, w: number, h: number): Uint8Array {
 	const mask = new Uint8Array(w * h);
-	if (!rCtx.clipRegion) {
+	const clip = effectiveGdiClip(rCtx);
+	if (!clip) {
 		mask.fill(1);
 		return mask;
 	}
-	for (const r of scanlineCombineRegions(rCtx.clipRegion, null, 'intersect', { x: 0, y: 0, w, h })) {
+	for (const r of scanlineCombineRegions(clip, null, 'intersect', { x: 0, y: 0, w, h })) {
 		for (let y = Math.max(0, r.y); y < Math.min(h, r.y + r.h); y++) {
 			mask.fill(1, y * w + Math.max(0, r.x), y * w + Math.min(w, r.x + r.w));
 		}
