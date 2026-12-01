@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 This file is generated from [Conventional Commits](https://www.conventionalcommits.org)
 by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [5.0.4](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.4) - 2026-12-01
+
+### Bug Fixes
+
+- **emf:** Preserve the meta region during clip replay ([719bab8](https://github.com/ChristopherVR/emf-converter/commit/719bab810b673e1552a5c8d4d4c982b713abaca6))
+
 ## [5.0.3](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.3) - 2026-11-29
 
 ### Bug Fixes
