@@ -401,10 +401,11 @@ function framePen(pen: EmfPlusPen, unit: number, nib: TransformMatrix | null = n
  * device pixels through world x nib, so the nib is the ellipse (or, for
  * square caps and miters, the parallelogram) GDI+ strokes with; the frame's
  * unit makes `width` the nib's widest device extent, so the nominal-width
- * line applies when that is at most {@link NOMINAL_PEN_MAX}. Returns
- * `false`, having drawn nothing, for geometry it cannot model: a
- * non-uniform or skewed device transform without a nib transform, or a
- * path call the recorder lacks.
+ * line applies when that is at most {@link NOMINAL_PEN_MAX}. A non-uniform
+ * or skewed device transform without a nib widens the same way, through an
+ * identity nib. Returns `false`, having drawn nothing, for geometry it
+ * cannot model: a singular device transform, or a path call the recorder
+ * lacks.
  */
 function strokeGdiplus(
 	rCtx: EmfPlusReplayCtx,
@@ -419,12 +420,19 @@ function strokeGdiplus(
 	evenOddClip: boolean = false,
 ): boolean {
 	if (!nib) {
-		// Only a similarity (uniform scale and rotation): a pen stays round.
+		// A similarity (uniform scale and rotation) keeps the pen round in
+		// device space. Any other device transform (a picture drawn at an
+		// aspect ratio a hair off its frame's, a stretched world) maps the
+		// round world-space nib to an ellipse: widen in world space through
+		// an identity nib, as for a pen transform.
 		const sx = Math.hypot(device[0], device[1]);
 		const sy = Math.hypot(device[2], device[3]);
 		const dot = device[0] * device[2] + device[1] * device[3];
-		if (!(sx > 0) || Math.abs(sx - sy) > 1e-6 * sx || Math.abs(dot) > 1e-6 * sx * sy) {
+		if (!(sx > 0) || !(sy > 0)) {
 			return false;
+		}
+		if (Math.abs(sx - sy) > 1e-6 * sx || Math.abs(dot) > 1e-6 * sx * sy) {
+			nib = IDENTITY;
 		}
 	}
 	const frame = penFrame(device, nib);
