@@ -330,13 +330,23 @@ function pathData(segs: Seg[], m: Matrix | null, decimals = 2): string {
 		return [Math.round(px * q), Math.round(py * q)];
 	};
 	const num = (v: number): void => {
-		let t = (v / q).toFixed(decimals);
-		if (t.includes('.')) {
-			t = t.replace(/0+$/, '').replace(/\.$/, '');
-		}
-		t = t.replace(/^(-?)0\./, '$1.');
-		if (t === '-0') {
-			t = '0';
+		let t: string;
+		if (Number.isInteger(v) && Math.abs(v) < 1e12) {
+			// v / q to `decimals` places, trailing zeros and a leading zero dropped, from its digits.
+			const a = Math.abs(v);
+			const whole = Math.floor(a / q);
+			const frac = a - whole * q;
+			const digits = frac === 0 ? '' : String(frac).padStart(decimals, '0').replace(/0+$/, '');
+			t = (v < 0 && a !== 0 ? '-' : '') + (whole !== 0 || digits === '' ? String(whole) : '') + (digits === '' ? '' : '.' + digits);
+		} else {
+			t = (v / q).toFixed(decimals);
+			if (t.includes('.')) {
+				t = t.replace(/0+$/, '').replace(/\.$/, '');
+			}
+			t = t.replace(/^(-?)0\./, '$1.');
+			if (t === '-0') {
+				t = '0';
+			}
 		}
 		// A separator is only needed when the next token could merge into the
 		// previous number: not before '-', and not before '.' when the

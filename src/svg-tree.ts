@@ -38,7 +38,13 @@ export interface SvgNode {
 // Markup
 // ---------------------------------------------------------------------------
 
+/** Any character {@link escapeXml} drops, replaces or escapes. */
+const XML_SPECIAL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿\uD800-\uDFFF&<>"]/;
+
 function escapeXml(value: string): string {
+	if (!XML_SPECIAL.test(value)) {
+		return value; // Most values (path data, numbers, ids) need nothing.
+	}
 	return value
 		// Characters XML 1.0 forbids outright (C0 controls other than tab/LF/CR,
 		// U+FFFE/U+FFFF) are dropped; unpaired surrogates become U+FFFD.
