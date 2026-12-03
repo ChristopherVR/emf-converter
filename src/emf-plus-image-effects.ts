@@ -975,8 +975,11 @@ interface BlurSpan {
  * `length` samples, four channels each. Per lane and channel the samples of
  * `span` (default all) are reduced by `factor` (the floor of each block's
  * mean, a partial last block averaged over its own samples), filtered with
- * the reduced kernel and enlarged back to `length` samples. `get` reads sample
- * `i` of lane `lane`, channel `c`; `put` stores the enlarged sample.
+ * the reduced kernel and enlarged back to `length` samples. Sample `i` of
+ * lane `lane`, channel `c` is read from `src` and the enlarged sample
+ * written to `dst`, both at `lane * laneStep + i * sampleStep + c`; every
+ * `src` sample is an integer level 0-255. Lanes are independent: only
+ * [`firstLane`, `endLane`) are filtered.
  * `edgeLength` is the number of reduced samples (partial block included) that
  * picks the edge mode: a kernel whose half-width, rounded up to odd, reaches it
  * clamps at the ends, a narrower one reflects. A lone reduced sample has no
@@ -988,63 +991,111 @@ function blurAxis(
 	factor: number,
 	k: Float64Array,
 	edgeLength: number,
-	get: (i: number, lane: number, c: number) => number,
-	put: (i: number, lane: number, c: number, v: number) => void,
+	src: ArrayLike<number>,
+	dst: { [i: number]: number },
+	laneStep: number,
+	sampleStep: number,
 	span: BlurSpan = { start: 0, size: length, pad: 0 },
+	firstLane = 0,
+	endLane = lanes,
 ): void {
 	const inner = Math.ceil(span.size / factor);
 	const n = inner + 2 * span.pad;
 	const taps = (k.length - 1) / 2;
 	const index = (taps | 1) >= edgeLength ? (i: number) => clamp(i, 0, n - 1) : (i: number) => mirror(i, n);
-	const reduced = new Float64Array(n);
-	const filtered = new Float64Array(n);
+	// Per lane, channel c's reduced and filtered samples are at c * n + b.
+	const reduced = new Int32Array(4 * n);
+	const filtered = new Float64Array(4 * n);
+	// Every product is kept to 1/256 of a level: reduced samples are whole
+	// levels, so each tap's rounded products are a table. The centre weight
+	// is applied as two halves, each product rounded on its own.
 	const k256 = k.map((w) => w * 256);
-	// The centre weight is applied as two halves, each product rounded on its own.
 	const half = k256[taps] / 2;
 	k256[taps] = 0;
-	for (let lane = 0; lane < lanes; lane++) for (let c = 0; c < 4; c++) {
-		for (let b = span.pad; b < span.pad + inner; b++) {
-			const from = span.start + (b - span.pad) * factor;
-			const end = Math.min(span.start + span.size, from + factor);
-			let sum = 0;
-			for (let i = from; i < end; i++) sum += get(i, lane, c);
-			reduced[b] = Math.floor(sum / (end - from));
+	const products = new Int32Array(k256.length * 256);
+	for (let j = 0; j < k256.length; j++) {
+		for (let v = 0; v < 256; v++) products[j * 256 + v] = Math.round(k256[j] * v);
+	}
+	const centre = new Int32Array(256);
+	for (let v = 0; v < 256; v++) centre[v] = 2 * Math.round(half * v);
+	// The reduced sample tap j of filtered sample b reads, at b * K + j (-1:
+	// a transparent one beyond the buffer); the lines are short, so most
+	// samples reach an edge.
+	const K = k256.length;
+	const tapAt = new Int32Array(n * K);
+	// Taps [firstTap[b], endTap[b]) of sample b read a sample (transparent ones lie outside the range).
+	const firstTap = new Int32Array(n);
+	const endTap = new Int32Array(n);
+	for (let b = 0; b < n; b++) {
+		firstTap[b] = span.zeroOutside ? Math.max(0, taps - b) : 0;
+		endTap[b] = span.zeroOutside ? Math.min(K, n + taps - b) : K;
+		for (let j = 0; j < K; j++) {
+			const at = b - taps + j;
+			tapAt[b * K + j] = at >= 0 && at < n ? at : span.zeroOutside ? -1 : index(at);
 		}
-		// Every product is kept to 1/256 of a level, then the sum rounds half up.
-		for (let b = 0; b < n; b++) {
-			let sum = 0;
-			if (b >= taps && b + taps < n) {
-				for (let j = 0; j < k256.length; j++) sum += Math.round(k256[j] * reduced[b - taps + j]);
-			} else {
-				for (let j = 0; j < k256.length; j++) {
-					const at = b - taps + j;
-					sum += Math.round(k256[j] * (span.zeroOutside && (at < 0 || at >= n) ? 0 : reduced[index(at)]));
-				}
+	}
+	// Enlargement depends on the position alone. Only the span's own samples
+	// are enlarged (padding samples shape the filtering alone); beyond the
+	// outer ones the line through the two nearest continues.
+	const lone = inner === 1 && span.pad > 0;
+	const skipped = inner === 1 && span.size - Math.ceil(factor / 2) === 1 ? span.start + span.size - 1 : -1;
+	const lower = new Int32Array(length);
+	const upper = new Int32Array(length);
+	const t1 = new Float64Array(length);
+	const t0 = new Float64Array(length);
+	for (let i = 0; i < length; i++) {
+		if (lone) {
+			// The sample sits at the middle of a full block, or just past the last pixel of a shorter one.
+			t0[i] = 1 + Math.abs(i - span.start - (Math.min(span.size, factor / 2) - 0.5)) / factor;
+			continue;
+		}
+		const p = (i - span.start + 0.5) / factor - 0.5;
+		const a = clamp(Math.floor(p), 0, Math.max(0, inner - 2));
+		const t = p - a;
+		lower[i] = span.pad + a;
+		upper[i] = span.pad + Math.min(inner - 1, a + 1);
+		t0[i] = 1 - t;
+		t1[i] = t;
+	}
+	for (let lane = firstLane; lane < endLane; lane++) {
+		const base = lane * laneStep;
+		let any = 0;
+		for (let c = 0; c < 4; c++) {
+			for (let b = span.pad; b < span.pad + inner; b++) {
+				const from = span.start + (b - span.pad) * factor;
+				const end = Math.min(span.start + span.size, from + factor);
+				let sum = 0;
+				for (let i = from, at = base + c + from * sampleStep; i < end; i++, at += sampleStep) sum += src[at];
+				any |= reduced[c * n + b] = Math.floor(sum / (end - from));
 			}
-			sum += 2 * Math.round(half * reduced[b]);
-			filtered[b] = Math.floor((sum + 128) / 256);
+		}
+		if (any === 0) {
+			// A transparent line (an expanded blur's padding) filters and enlarges to zeros.
+			for (let i = 0, at = base; i < length; i++, at += sampleStep) {
+				if (i !== skipped || span.pad > 0) dst[at] = dst[at + 1] = dst[at + 2] = dst[at + 3] = 0;
+			}
+			continue;
+		}
+		// The rounded products sum, then round half up.
+		for (let c = 0; c < 4; c++) {
+			const r = c * n;
+			for (let b = 0; b < n; b++) {
+				let sum = centre[reduced[r + b]];
+				for (let j = firstTap[b], e = endTap[b], t = b * K + j; j < e; j++, t++) sum += products[(j << 8) | reduced[r + tapAt[t]]];
+				filtered[r + b] = Math.floor((sum + 128) / 256);
+			}
 		}
 		// A lone reduced sample has no line to continue. Unpadded, a single pixel beyond it stays as it
 		// was; inside padding the pixel is empty and the line runs from the sample to a zero neighbour.
-		const lone = inner === 1 && span.pad > 0;
-		const skipped = inner === 1 && span.size - Math.ceil(factor / 2) === 1 ? span.start + span.size - 1 : -1;
-		for (let i = 0; i < length; i++) {
+		for (let i = 0, at = base; i < length; i++, at += sampleStep) {
 			if (i === skipped) {
-				if (span.pad > 0) put(i, lane, c, 0);
+				if (span.pad > 0) dst[at] = dst[at + 1] = dst[at + 2] = dst[at + 3] = 0;
 				continue;
 			}
-			// Only the span's own samples are enlarged (padding samples shape the filtering alone); beyond
-			// the outer ones the line through the two nearest continues.
-			const p = (i - span.start + 0.5) / factor - 0.5;
-			if (lone) {
-				// The sample sits at the middle of a full block, or just past the last pixel of a shorter one.
-				const distance = Math.abs(i - span.start - (Math.min(span.size, factor / 2) - 0.5)) / factor;
-				put(i, lane, c, clamp(Math.floor((1 + distance) * filtered[span.pad] + 1e-9), 0, 255));
-				continue;
+			for (let c = 0, r = 0; c < 4; c++, r += n) {
+				const v = lone ? Math.floor(t0[i] * filtered[r + span.pad] + 1e-9) : Math.floor(t0[i] * filtered[r + lower[i]] + t1[i] * filtered[r + upper[i]] + 1e-9);
+				dst[at + c] = v < 0 ? 0 : v > 255 ? 255 : v;
 			}
-			const a = clamp(Math.floor(p), 0, Math.max(0, inner - 2));
-			const t = p - a;
-			put(i, lane, c, clamp(Math.floor((1 - t) * filtered[span.pad + a] + t * filtered[span.pad + Math.min(inner - 1, a + 1)] + 1e-9), 0, 255));
 		}
 	}
 }
@@ -1061,6 +1112,8 @@ function blurAxis(
  * own origin so that its partial blocks are not averaged with padding, and
  * only its own reduced samples are enlarged. `expanded` makes reduced samples
  * beyond the buffer transparent instead of reflecting or clamping them.
+ * `columns` limits the result to those columns (the rest hold unspecified
+ * values), for a caller that reads back no others.
  */
 function effectBlur(
 	src: Uint8ClampedArray,
@@ -1069,6 +1122,7 @@ function effectBlur(
 	radius: number,
 	region?: { x: number; y: number; w: number; h: number },
 	expanded = false,
+	columns?: { x: number; w: number },
 ): Float64Array {
 	const factor = blurReduction(radius);
 	// Native partial blocks on very small buffers use a different edge path.
@@ -1080,13 +1134,10 @@ function effectBlur(
 	const spanX = region ? { start: region.x, size: region.w, pad, zeroOutside: true } : expanded ? { start: 0, size: width, pad: 0, zeroOutside: true } : undefined;
 	const spanY = region ? { start: region.y, size: region.h, pad, zeroOutside: true } : expanded ? { start: 0, size: height, pad: 0, zeroOutside: true } : undefined;
 	const rows = new Uint8Array(src);
-	blurAxis(width, height, factor, k, Math.ceil(width / factor), (i, lane, c) => src[(lane * width + i) * 4 + c], (i, lane, c, v) => {
-		rows[(lane * width + i) * 4 + c] = v;
-	}, spanX);
+	// The vertical pass reads only the rows of its span, so only those need filtering horizontally.
+	blurAxis(width, height, factor, k, Math.ceil(width / factor), src, rows, width * 4, 4, spanX, spanY ? spanY.start : 0, spanY ? spanY.start + spanY.size : height);
 	const out = Float64Array.from(rows);
-	blurAxis(height, width, factor, k, Math.ceil(height / factor), (i, lane, c) => rows[(i * width + lane) * 4 + c], (i, lane, c, v) => {
-		out[(i * width + lane) * 4 + c] = v;
-	}, spanY);
+	blurAxis(height, width, factor, k, Math.ceil(height / factor), rows, out, 4, width * 4, spanY, columns ? columns.x : 0, columns ? columns.x + columns.w : width);
 	return out;
 }
 
@@ -1274,7 +1325,7 @@ function expandedBlur(
 	}
 	const blurred =
 		blurReduction(radius) > 1
-			? effectBlur(buf, bw, bh, radius, cropped ? { x: r, y: r, w: x1 - x0, h: y1 - y0 } : undefined, true)
+			? effectBlur(buf, bw, bh, radius, cropped ? { x: r, y: r, w: x1 - x0, h: y1 - y0 } : undefined, true, { x: r, w: x1 - x0 + 1 })
 			: gdipBlur(buf, bw, bh, radius, cropped ? r : 0, cropped, Math.ceil((y1 - y0) / (x1 - x0)));
 	const w = x1 - x0;
 	const out = new Uint8ClampedArray(w * (y1 - y0) * 4);
