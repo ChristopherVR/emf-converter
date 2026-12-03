@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 This file is generated from [Conventional Commits](https://www.conventionalcommits.org)
 by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [5.0.7](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.7) - 2026-12-03
+
+### Performance
+
+- **emf+:** Specialise the plain Bilinear image sampler ([a1345b1](https://github.com/ChristopherVR/emf-converter/commit/a1345b199832bc338d19aab56d2b8a3964ff1059))
+
 ## [5.0.6](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.6) - 2026-12-03
 
 ### Performance
