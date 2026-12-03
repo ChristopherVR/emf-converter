@@ -33,6 +33,7 @@
 
 import {
 	canvasGetImageData,
+	createImageDataCompat,
 	canvasPutImageData,
 	createTempCanvas,
 	rop2Paint,
@@ -237,31 +238,68 @@ export interface Scratch {
 /**
  * Largest scratch (in pixels) kept alive between calls; one shape at a time
  * is painted per pixel, and GDI files commonly paint thousands of small
- * shapes, so reusing one canvas saves an allocation per shape without
- * pinning a full-page buffer in memory for the life of the process.
+ * shapes, so reusing a canvas saves an allocation per shape without pinning
+ * a full-page buffer in memory for the life of the process.
  */
 const SCRATCH_CACHE_MAX_PIXELS = 1024 * 1024;
 
-let cachedScratch: Scratch | null = null;
+/** The most scratch pixels kept alive between calls, over every cached size. */
+const SCRATCH_CACHE_TOTAL_PIXELS = 2 * 1024 * 1024;
 
 /**
- * A cleared, identity-transformed scratch canvas at least `w` x `h`, reused
- * from the previous call when it is big enough (and small enough to cache),
- * otherwise freshly created. `null` when the backend cannot create one.
+ * Cached scratches by size, least recently used first. A backend's
+ * `drawImage` can cost in proportion to the whole source canvas rather
+ * than the region drawn (`@napi-rs/canvas` snapshots it: a 16 x 16
+ * composite from a 1024 x 1024 scratch measured 74 times slower than from
+ * a 16 x 16 one), so each request takes a canvas of its own power-of-two
+ * size class instead of one that grows to the largest box ever seen.
+ */
+const scratchCache = new Map<number, Scratch>();
+
+/** The power-of-two size class (at least 16) holding `n` pixels along an axis. */
+function scratchSide(n: number): number {
+	let side = 16;
+	while (side < n) {
+		side *= 2;
+	}
+	return side;
+}
+
+/**
+ * A cleared, identity-transformed scratch canvas at least `w` x `h`, from
+ * the cache of its size class when one is there (and small enough to
+ * cache), otherwise freshly created. `null` when the backend cannot create
+ * one.
  */
 export function acquireScratch(w: number, h: number): Scratch | null {
-	let scratch = cachedScratch && cachedScratch.w >= w && cachedScratch.h >= h ? cachedScratch : null;
-	if (!scratch) {
-		const cw = Math.max(w, cachedScratch?.w ?? 0);
-		const ch = Math.max(h, cachedScratch?.h ?? 0);
-		const cacheable = cw * ch <= SCRATCH_CACHE_MAX_PIXELS;
-		const created = cacheable ? createTempCanvas(cw, ch) : createTempCanvas(w, h);
+	const sw = scratchSide(w);
+	const sh = scratchSide(h);
+	const cacheable = sw * sh <= SCRATCH_CACHE_MAX_PIXELS;
+	const key = sw * 0x100000 + sh;
+	let scratch = cacheable ? (scratchCache.get(key) ?? null) : null;
+	if (scratch) {
+		// Most recently used last.
+		scratchCache.delete(key);
+		scratchCache.set(key, scratch);
+	} else {
+		const created = cacheable ? createTempCanvas(sw, sh) : createTempCanvas(w, h);
 		if (!created) {
 			return null;
 		}
-		scratch = { canvas: created.canvas, ctx: created.ctx, w: cacheable ? cw : w, h: cacheable ? ch : h };
+		scratch = { canvas: created.canvas, ctx: created.ctx, w: cacheable ? sw : w, h: cacheable ? sh : h };
 		if (cacheable) {
-			cachedScratch = scratch;
+			scratchCache.set(key, scratch);
+			let total = 0;
+			for (const s of scratchCache.values()) {
+				total += s.w * s.h;
+			}
+			for (const [k, s] of scratchCache) {
+				if (total <= SCRATCH_CACHE_TOTAL_PIXELS || k === key) {
+					break;
+				}
+				scratchCache.delete(k);
+				total -= s.w * s.h;
+			}
 		}
 	}
 	const c = scratch.ctx;
@@ -478,7 +516,8 @@ export function rewritePixels(
 		const dest = canvasGetImageData(ctx, box.x, box.y, box.w, box.h);
 		const dd = dest.data;
 		const scratch = acquireScratch(box.w, box.h);
-		const overlay = scratch ? canvasGetImageData(scratch.ctx, 0, 0, box.w, box.h) : dest;
+		// The overlay starts transparent: the cleared scratch's own pixels, without reading them back.
+		const overlay = scratch ? createImageDataCompat(new Uint8ClampedArray(box.w * box.h * 4), box.w, box.h) : dest;
 		const od = overlay.data;
 		for (let y = 0; y < box.h; y++) {
 			for (let x = 0; x < box.w; x++) {
