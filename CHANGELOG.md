@@ -4,6 +4,15 @@ All notable changes to this project are documented here.
 This file is generated from [Conventional Commits](https://www.conventionalcommits.org)
 by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [5.0.6](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.6) - 2026-12-03
+
+### Performance
+
+- **emf+:** Widen strokes under a non-uniform device transform ([97ce050](https://github.com/ChristopherVR/emf-converter/commit/97ce05060045194e4edf86bf6ca3f0ed9c5f6dc8))
+- **emf+:** Speed up GDI+'s large-radius blur without changing a pixel ([903cca3](https://github.com/ChristopherVR/emf-converter/commit/903cca34416803150bed9016141fc47558d878a1))
+- **gdi:** Keep exact-raster scratch canvases sized to their boxes ([b7a87f0](https://github.com/ChristopherVR/emf-converter/commit/b7a87f0925c28b1d282ee739f211d91c3fff1456))
+- **svg:** Format path numbers from their digits and skip clean escapes ([ff75bdf](https://github.com/ChristopherVR/emf-converter/commit/ff75bdf38c9cf299498dc90feb7f8ab1589bcd2e))
+
 ## [5.0.5](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.5) - 2026-12-03
 
 ### Build & CI
