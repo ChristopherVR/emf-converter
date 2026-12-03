@@ -384,6 +384,81 @@ interface TexelBox {
 	y1: number;
 }
 
+/** `PREMULTIPLY[alpha << 8 | c]` is the whole premultiplied byte `Math.round(alpha * c / 255)`. */
+const PREMULTIPLY = /* @__PURE__ */ (() => {
+	const table = new Uint8Array(65536);
+	for (let alpha = 0; alpha < 256; alpha++) {
+		for (let c = 0; c < 256; c++) {
+			table[(alpha << 8) | c] = Math.round((alpha * c) / 255);
+		}
+	}
+	return table;
+})();
+
+/**
+ * {@link blendSeparable} for the plain Bilinear kernel without an ImageAttributes WrapMode (a tap outside the bitmap
+ * reads nothing), specialised for speed with the same arithmetic in the same order: the tent taps along x are blended
+ * per row from integer premultiplied bytes, that row is clamped, and the rows are blended along y. Writes
+ * premultiplied `[r, g, b, a]` to `out` and returns it.
+ */
+function blendBilinear(
+	rgba: Uint8ClampedArray,
+	width: number,
+	height: number,
+	cu: number,
+	cv: number,
+	premult: boolean,
+	out: Float64Array,
+): Float64Array {
+	const iu0 = Math.ceil(cu - 1);
+	const iu1 = Math.floor(cu + 1);
+	const iv0 = Math.ceil(cv - 1);
+	const iv1 = Math.floor(cv + 1);
+	let r = 0;
+	let g = 0;
+	let b = 0;
+	let a = 0;
+	for (let tv = iv0; tv <= iv1; tv++) {
+		const wo = Math.max(0, 1 - Math.abs(tv - cv));
+		if (wo === 0 || tv < 0 || tv >= height) {
+			continue;
+		}
+		let lr = 0;
+		let lg = 0;
+		let lb = 0;
+		let la = 0;
+		for (let tu = iu0; tu <= iu1; tu++) {
+			const wi = Math.max(0, 1 - Math.abs(tu - cu));
+			if (wi === 0 || tu < 0 || tu >= width) {
+				continue;
+			}
+			const s = (tv * width + tu) * 4;
+			const alpha = rgba[s + 3];
+			if (premult) {
+				lr += wi * rgba[s];
+				lg += wi * rgba[s + 1];
+				lb += wi * rgba[s + 2];
+			} else {
+				const row = alpha << 8;
+				lr += wi * PREMULTIPLY[row | rgba[s]];
+				lg += wi * PREMULTIPLY[row | rgba[s + 1]];
+				lb += wi * PREMULTIPLY[row | rgba[s + 2]];
+			}
+			la += wi * alpha;
+		}
+		la = Math.min(255, Math.max(0, la));
+		r += wo * Math.min(la, Math.max(0, lr));
+		g += wo * Math.min(la, Math.max(0, lg));
+		b += wo * Math.min(la, Math.max(0, lb));
+		a += wo * la;
+	}
+	out[0] = r;
+	out[1] = g;
+	out[2] = b;
+	out[3] = a;
+	return out;
+}
+
 /**
  * Blends the taps `wu` (texels `iu0`..) by `wv` (texels `iv0`..) of an
  * RGBA bitmap, separably in two passes as GDI+ runs it: the taps along the
@@ -740,6 +815,36 @@ export function resampleImage(
 		const ev = inv[1] * cx + inv[3] * cy + inv[5];
 		return !(eu < spec.srcX || ev < spec.srcY || eu >= uMax || ev >= vMax);
 	};
+	// Texel (i, j) is centred on (i, j) in source coordinates under every
+	// PixelOffsetMode: under Half/HighQuality GDI+'s recorder already
+	// shifts the source rectangle by -0.5 (it records (0, 0, w, h) as
+	// (-0.5, -0.5, w, h)), so only the device sample point moves.
+	const box = { x0: 0, y0: 0, x1: width, y1: height };
+	const bilinearSample = new Float64Array(4);
+	const sampleAt = (cu: number, cv: number): ArrayLike<number> => {
+		if (kernel === 'bilinear' && !edge.wrap) {
+			return blendBilinear(rgba, width, height, cu, cv, premultSource, bilinearSample);
+		}
+		const iu0 = Math.ceil(cu - fu.radius);
+		const iu1 = Math.floor(cu + fu.radius);
+		const iv0 = Math.ceil(cv - fv.radius);
+		const iv1 = Math.floor(cv + fv.radius);
+		wu.length = 0;
+		wv.length = 0;
+		for (let t = iu0; t <= iu1; t++) {
+			// Native Bicubic stores each kernel share in nearest 16.16,
+			// after selecting its 1/64 source phase. Keeping polynomial
+			// weights unquantised changes rare integer colour boundaries.
+			wu.push(integerBicubic ? Math.round(fu.weight(t, cu) * 65536) / 65536 : fu.weight(t, cu));
+		}
+		for (let t = iv0; t <= iv1; t++) {
+			wv.push(integerBicubic ? Math.round(fv.weight(t, cv) * 65536) / 65536 : fv.weight(t, cv));
+		}
+		return blendSeparable(
+			rgba, width, box, iu0, wu, iv0, wv, kernel === 'bicubic', edge,
+			integerBicubic, premultSource, kernel === 'bilinear',
+		);
+	};
 	if (steppedInv && !exactInv && spec.pointsForm && kernel === 'bilinear' && axisAligned) {
 		// The horizontal step of an axis-aligned DrawImagePoints draw is the nearest float32 reciprocal of the scale,
 		// not the round-down chain of the matrix inverse (`image-points.json.gz`: a 100 -> 100 draw with a 10 -> 8
@@ -757,8 +862,8 @@ export function resampleImage(
 		let stepAt = 0;
 		for (let i = 0; i < w; i++) {
 			const px = bx0 + i + o;
-			let u = inv[0] * (px - shiftX) + inv[2] * (py - shiftY) + inv[4];
-			let v = inv[1] * (px - shiftX) + inv[3] * (py - shiftY) + inv[5];
+			let u = 0;
+			let v = 0;
 			// Coverage by the top-left rule, as GDI+ rasterises the destination
 			// parallelogram: the sample is nudged right by a hair (and down by
 			// far less), so a pixel exactly on a left or top edge is inside and
@@ -816,6 +921,9 @@ export function resampleImage(
 				if (spec.pointsForm && kernel === 'bilinear' && axisAligned) {
 					v = spec.srcY + (stepV - spec.srcY) * POINTS_BILINEAR_V_BIAS;
 				}
+			} else {
+				u = inv[0] * (px - shiftX) + inv[2] * (py - shiftY) + inv[4];
+				v = inv[1] * (px - shiftX) + inv[3] * (py - shiftY) + inv[5];
 			}
 			if (integerBicubic) {
 				if (exactInv) {
@@ -843,39 +951,17 @@ export function resampleImage(
 					v = Math.round(v);
 				}
 			}
-			// Texel (i, j) is centred on (i, j) in source coordinates under every
-			// PixelOffsetMode: under Half/HighQuality GDI+'s recorder already
-			// shifts the source rectangle by -0.5 (it records (0, 0, w, h) as
-			// (-0.5, -0.5, w, h)), so only the device sample point moves.
-			const box = { x0: 0, y0: 0, x1: width, y1: height };
-			const sampleAt = (cu: number, cv: number): [number, number, number, number] => {
-				const iu0 = Math.ceil(cu - fu.radius);
-				const iu1 = Math.floor(cu + fu.radius);
-				const iv0 = Math.ceil(cv - fv.radius);
-				const iv1 = Math.floor(cv + fv.radius);
-				wu.length = 0;
-				wv.length = 0;
-				for (let t = iu0; t <= iu1; t++) {
-					// Native Bicubic stores each kernel share in nearest 16.16,
-					// after selecting its 1/64 source phase. Keeping polynomial
-					// weights unquantised changes rare integer colour boundaries.
-					wu.push(integerBicubic ? Math.round(fu.weight(t, cu) * 65536) / 65536 : fu.weight(t, cu));
-				}
-				for (let t = iv0; t <= iv1; t++) {
-					wv.push(integerBicubic ? Math.round(fv.weight(t, cv) * 65536) / 65536 : fv.weight(t, cv));
-				}
-				return blendSeparable(
-					rgba, width, box, iu0, wu, iv0, wv, kernel === 'bicubic', edge,
-					integerBicubic, premultSource, kernel === 'bilinear',
-				);
-			};
 			if (kernel === 'bilinear') {
 				// Quantize each fractional coordinate once, keeping the two tent shares complementary.
 				// Native DrawImage and TextureBrush use nearest 11-bit fractions, also under mirrors.
 				u = Math.floor(u) + Math.round((u - Math.floor(u)) * 2048) / 2048;
 				v = Math.floor(v) + Math.round((v - Math.floor(v)) * 2048) / 2048;
 			}
-			let [r, g, b, a] = sampleAt(u, v);
+			const sample = sampleAt(u, v);
+			let r = sample[0];
+			let g = sample[1];
+			let b = sample[2];
+			let a = sample[3];
 			if (farFade && !spec.wrap && a > 0) {
 				const du = (uMax - u) / gradU;
 				const dv = (vMax - v) / gradV;
@@ -1304,6 +1390,24 @@ function resampleHqAxisAligned(
 			let pa = 0;
 			for (let q = 0; q < t.weights.length; q++) {
 				let tx = t.first + q;
+				if (!edge) {
+					// No WrapMode: a tap beyond the bitmap reads nothing (the general path below, specialised for speed).
+					if (tx < 0 || tx >= width) {
+						continue;
+					}
+					const o = (srcRow + tx) * 4;
+					const a = rgba[o + 3];
+					if (a === 0) {
+						continue;
+					}
+					const wq = t.weights[q];
+					const row = a << 8;
+					pr += wq * PREMULTIPLY[row | rgba[o]];
+					pg += wq * PREMULTIPLY[row | rgba[o + 1]];
+					pb += wq * PREMULTIPLY[row | rgba[o + 2]];
+					pa += wq * a;
+					continue;
+				}
 				let px: ArrayLike<number> = rgba;
 				let o = 0;
 				if (edge) {
