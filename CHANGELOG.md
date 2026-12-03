@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 This file is generated from [Conventional Commits](https://www.conventionalcommits.org)
 by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [5.0.8](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.8) - 2026-12-03
+
+### Performance
+
+- **emf+:** Cut the image resampler below one second over the corpus ([9ab1a6e](https://github.com/ChristopherVR/emf-converter/commit/9ab1a6e96452142d710f7e5354ac339acbac812c))
+
 ## [5.0.7](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.7) - 2026-12-03
 
 ### Performance
