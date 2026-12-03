@@ -396,6 +396,44 @@ const PREMULTIPLY = /* @__PURE__ */ (() => {
 })();
 
 /**
+ * `UNPREMULTIPLY[alpha << 8 | c]` is the straight byte a premultiplied whole `c` (at most `alpha`) writes:
+ * `c * 255 / alpha` stored through a `Uint8ClampedArray` (rounded to nearest, ties to even).
+ */
+const UNPREMULTIPLY = /* @__PURE__ */ (() => {
+	const table = new Uint8ClampedArray(65536);
+	for (let alpha = 1; alpha < 256; alpha++) {
+		for (let c = 0; c <= alpha; c++) {
+			table[(alpha << 8) | c] = (c * 255) / alpha;
+		}
+	}
+	return table;
+})();
+
+/**
+ * `UNPREMULTIPLY_SCALED[alpha << 8 | c]` is `c * (255 / alpha)` stored through a `Uint8ClampedArray`, the high-quality
+ * passes' rounding (which can differ from {@link UNPREMULTIPLY}'s in the last place).
+ */
+const UNPREMULTIPLY_SCALED = /* @__PURE__ */ (() => {
+	const table = new Uint8ClampedArray(65536);
+	for (let alpha = 1; alpha < 256; alpha++) {
+		const k = 255 / alpha;
+		for (let c = 0; c <= alpha; c++) {
+			table[(alpha << 8) | c] = c * k;
+		}
+	}
+	return table;
+})();
+
+/** `IDENTITY_BYTES[alpha << 8 | c]` is `c`. */
+const IDENTITY_BYTES = /* @__PURE__ */ (() => {
+	const table = new Uint8Array(65536);
+	for (let i = 0; i < 65536; i++) {
+		table[i] = i & 0xff;
+	}
+	return table;
+})();
+
+/**
  * {@link blendSeparable} for the plain Bilinear kernel without an ImageAttributes WrapMode (a tap outside the bitmap
  * reads nothing), specialised for speed with the same arithmetic in the same order: the tent taps along x are blended
  * per row from integer premultiplied bytes, that row is clamped, and the rows are blended along y. Writes
@@ -410,53 +448,138 @@ function blendBilinear(
 	premult: boolean,
 	out: Float64Array,
 ): Float64Array {
-	const iu0 = Math.ceil(cu - 1);
-	const iu1 = Math.floor(cu + 1);
-	const iv0 = Math.ceil(cv - 1);
-	const iv1 = Math.floor(cv + 1);
-	let r = 0;
-	let g = 0;
-	let b = 0;
-	let a = 0;
-	for (let tv = iv0; tv <= iv1; tv++) {
-		const wo = Math.max(0, 1 - Math.abs(tv - cv));
-		if (wo === 0 || tv < 0 || tv >= height) {
-			continue;
-		}
-		let lr = 0;
-		let lg = 0;
-		let lb = 0;
-		let la = 0;
-		for (let tu = iu0; tu <= iu1; tu++) {
-			const wi = Math.max(0, 1 - Math.abs(tu - cu));
-			if (wi === 0 || tu < 0 || tu >= width) {
-				continue;
-			}
-			const s = (tv * width + tu) * 4;
-			const alpha = rgba[s + 3];
-			if (premult) {
-				lr += wi * rgba[s];
-				lg += wi * rgba[s + 1];
-				lb += wi * rgba[s + 2];
-			} else {
-				const row = alpha << 8;
-				lr += wi * PREMULTIPLY[row | rgba[s]];
-				lg += wi * PREMULTIPLY[row | rgba[s + 1]];
-				lb += wi * PREMULTIPLY[row | rgba[s + 2]];
-			}
-			la += wi * alpha;
-		}
-		la = Math.min(255, Math.max(0, la));
-		r += wo * Math.min(la, Math.max(0, lr));
-		g += wo * Math.min(la, Math.max(0, lg));
-		b += wo * Math.min(la, Math.max(0, lb));
-		a += wo * la;
+	// The taps are floor(c) and floor(c) + 1 (a whole c gives the second a zero weight, as it does the tap below c).
+	const tu = Math.floor(cu);
+	const tv = Math.floor(cv);
+	const wu0 = 1 - Math.abs(tu - cu);
+	const wu1 = 1 - Math.abs(tu + 1 - cu);
+	const wv0 = 1 - Math.abs(tv - cv);
+	const wv1 = 1 - Math.abs(tv + 1 - cv);
+	const u0 = wu0 !== 0 && tu >= 0 && tu < width;
+	const u1 = wu1 !== 0 && tu + 1 >= 0 && tu + 1 < width;
+	out[0] = 0;
+	out[1] = 0;
+	out[2] = 0;
+	out[3] = 0;
+	if (wv0 !== 0 && tv >= 0 && tv < height) {
+		blendBilinearRow(rgba, (tv * width + tu) * 4, u0, wu0, u1, wu1, wv0, premult, out);
 	}
-	out[0] = r;
-	out[1] = g;
-	out[2] = b;
-	out[3] = a;
+	if (wv1 !== 0 && tv + 1 >= 0 && tv + 1 < height) {
+		blendBilinearRow(rgba, ((tv + 1) * width + tu) * 4, u0, wu0, u1, wu1, wv1, premult, out);
+	}
 	return out;
+}
+
+/** One row of {@link blendBilinear}: the taps at `s` and `s + 4` (each read when `u0` / `u1`), clamped, added by `wo`. */
+function blendBilinearRow(
+	rgba: Uint8ClampedArray,
+	s: number,
+	u0: boolean,
+	wu0: number,
+	u1: boolean,
+	wu1: number,
+	wo: number,
+	premult: boolean,
+	out: Float64Array,
+): void {
+	let lr = 0;
+	let lg = 0;
+	let lb = 0;
+	let la = 0;
+	if (u0) {
+		const alpha = rgba[s + 3];
+		if (premult) {
+			lr += wu0 * rgba[s];
+			lg += wu0 * rgba[s + 1];
+			lb += wu0 * rgba[s + 2];
+		} else {
+			const row = alpha << 8;
+			lr += wu0 * PREMULTIPLY[row | rgba[s]];
+			lg += wu0 * PREMULTIPLY[row | rgba[s + 1]];
+			lb += wu0 * PREMULTIPLY[row | rgba[s + 2]];
+		}
+		la += wu0 * alpha;
+	}
+	if (u1) {
+		const t = s + 4;
+		const alpha = rgba[t + 3];
+		if (premult) {
+			lr += wu1 * rgba[t];
+			lg += wu1 * rgba[t + 1];
+			lb += wu1 * rgba[t + 2];
+		} else {
+			const row = alpha << 8;
+			lr += wu1 * PREMULTIPLY[row | rgba[t]];
+			lg += wu1 * PREMULTIPLY[row | rgba[t + 1]];
+			lb += wu1 * PREMULTIPLY[row | rgba[t + 2]];
+		}
+		la += wu1 * alpha;
+	}
+	la = Math.min(255, Math.max(0, la));
+	out[0] += wo * Math.min(la, Math.max(0, lr));
+	out[1] += wo * Math.min(la, Math.max(0, lg));
+	out[2] += wo * Math.min(la, Math.max(0, lb));
+	out[3] += wo * la;
+}
+
+/**
+ * A source coordinate with its fraction rounded to the nearest 1/2048, as plain Bilinear quantizes it (native DrawImage
+ * and TextureBrush use nearest 11-bit fractions, also under mirrors); a whole coordinate is already on the grid.
+ */
+function bilinearGrid(c: number): number {
+	const whole = Math.floor(c);
+	return c === whole ? c : whole + Math.round((c - whole) * 2048) / 2048;
+}
+
+/**
+ * Writes the straight RGBA pixel at `dst` of `out` that a plain Bilinear draw (no WrapMode) samples at (`u`, `v`), whose
+ * fractions are already on the 1/2048 grid: {@link blendBilinear}, rounded to whole premultiplied bytes and written back
+ * straight. Leaves a transparent pixel untouched. On a texel the tent reads only that texel, with weight 1.
+ */
+function writeBilinear(
+	rgba: Uint8ClampedArray,
+	width: number,
+	height: number,
+	u: number,
+	v: number,
+	premult: boolean,
+	out: Uint8ClampedArray,
+	dst: number,
+	sample: Float64Array,
+): void {
+	if (u === Math.floor(u) && v === Math.floor(v)) {
+		if (u < 0 || u >= width || v < 0 || v >= height) {
+			return;
+		}
+		const s = (v * width + u) * 4;
+		const alpha = rgba[s + 3];
+		if (alpha === 0) {
+			return;
+		}
+		const row = alpha << 8;
+		if (premult) {
+			out[dst] = UNPREMULTIPLY[row | Math.min(rgba[s], alpha)];
+			out[dst + 1] = UNPREMULTIPLY[row | Math.min(rgba[s + 1], alpha)];
+			out[dst + 2] = UNPREMULTIPLY[row | Math.min(rgba[s + 2], alpha)];
+		} else {
+			out[dst] = UNPREMULTIPLY[row | PREMULTIPLY[row | rgba[s]]];
+			out[dst + 1] = UNPREMULTIPLY[row | PREMULTIPLY[row | rgba[s + 1]]];
+			out[dst + 2] = UNPREMULTIPLY[row | PREMULTIPLY[row | rgba[s + 2]]];
+		}
+		out[dst + 3] = alpha;
+		return;
+	}
+	blendBilinear(rgba, width, height, u, v, premult, sample);
+	const a = Math.round(sample[3]);
+	if (a <= 0) {
+		return;
+	}
+	const alpha = Math.min(255, a);
+	const row = alpha << 8;
+	out[dst] = UNPREMULTIPLY[row | Math.min(Math.max(0, Math.round(sample[0])), alpha)];
+	out[dst + 1] = UNPREMULTIPLY[row | Math.min(Math.max(0, Math.round(sample[1])), alpha)];
+	out[dst + 2] = UNPREMULTIPLY[row | Math.min(Math.max(0, Math.round(sample[2])), alpha)];
+	out[dst + 3] = alpha;
 }
 
 /**
@@ -822,9 +945,6 @@ export function resampleImage(
 	const box = { x0: 0, y0: 0, x1: width, y1: height };
 	const bilinearSample = new Float64Array(4);
 	const sampleAt = (cu: number, cv: number): ArrayLike<number> => {
-		if (kernel === 'bilinear' && !edge.wrap) {
-			return blendBilinear(rgba, width, height, cu, cv, premultSource, bilinearSample);
-		}
 		const iu0 = Math.ceil(cu - fu.radius);
 		const iu1 = Math.floor(cu + fu.radius);
 		const iv0 = Math.ceil(cv - fv.radius);
@@ -860,6 +980,8 @@ export function resampleImage(
 		let stepU = 0;
 		let stepV = 0;
 		let stepAt = 0;
+		// Pixels below this index are inside the span the exact chain already scanned for coverage.
+		let coveredTo = -1;
 		for (let i = 0; i < w; i++) {
 			const px = bx0 + i + o;
 			let u = 0;
@@ -869,11 +991,7 @@ export function resampleImage(
 			// far less), so a pixel exactly on a left or top edge is inside and
 			// one exactly on a right or bottom edge is outside, whatever the
 			// rotation (and float noise in the inverse cannot tip it).
-			const cx = px + COVERAGE_NUDGE_X;
-			const cy = py + COVERAGE_NUDGE_Y;
-			const eu = inv[0] * cx + inv[2] * cy + inv[4];
-			const ev = inv[1] * cx + inv[3] * cy + inv[5];
-			if (rasterCoverage ? !rasterCoverage[j * w + i] : eu < spec.srcX || ev < spec.srcY || eu >= uMax || ev >= vMax) {
+			if (i >= coveredTo && (rasterCoverage ? !rasterCoverage[j * w + i] : !covers(px, py))) {
 				continue;
 			}
 			if (exactInv) {
@@ -881,13 +999,47 @@ export function resampleImage(
 					start = i;
 					runBase = i;
 					let end = i + 1;
-					while (end < w && (rasterCoverage ? rasterCoverage[j * w + end] !== 0 : covers(bx0 + end + o, py))) {
-						end++;
+					if (rasterCoverage) {
+						while (end < w && rasterCoverage[j * w + end] !== 0) {
+							end++;
+						}
+					} else {
+						// `covers` is a chain of monotone float operations along the row, so the covered pixels are one
+						// run: find its end by doubling, then bisecting (`last` is covered, `next` is not or is past the row).
+						let last = i;
+						let next = i + 1;
+						let span = 1;
+						while (next < w && covers(bx0 + next + o, py)) {
+							last = next;
+							span *= 2;
+							next = Math.min(w, last + span);
+						}
+						while (next - last > 1) {
+							const mid = (last + next) >>> 1;
+							if (covers(bx0 + mid + o, py)) {
+								last = mid;
+							} else {
+								next = mid;
+							}
+						}
+						end = last + 1;
 					}
+					coveredTo = end;
 					if (integerBicubic) {
 						bicubicSpanPositions(exactInv, bx0 + i, by0 + j, end - i, fixU, fixV);
 					} else {
 						spanPositions(exactInv, bx0 + i, by0 + j, end - i, runU, runV);
+						if (kernel === 'bilinear' && !edge.wrap) {
+							// The whole span at once: the per-pixel steps below, for this case only.
+							for (let k = i; k < end; k++) {
+								writeBilinear(
+									rgba, width, height, bilinearGrid(runU[k - runBase] + chainPad), bilinearGrid(runV[k - runBase] + chainPad),
+									premultSource, out, (j * w + k) * 4, bilinearSample,
+								);
+							}
+							i = end - 1;
+							continue;
+						}
 					}
 				}
 				if (integerBicubic) {
@@ -954,8 +1106,13 @@ export function resampleImage(
 			if (kernel === 'bilinear') {
 				// Quantize each fractional coordinate once, keeping the two tent shares complementary.
 				// Native DrawImage and TextureBrush use nearest 11-bit fractions, also under mirrors.
-				u = Math.floor(u) + Math.round((u - Math.floor(u)) * 2048) / 2048;
-				v = Math.floor(v) + Math.round((v - Math.floor(v)) * 2048) / 2048;
+				u = bilinearGrid(u);
+				v = bilinearGrid(v);
+				if (!edge.wrap) {
+					// The common case, kept out of `sampleAt` and the general tail below (same arithmetic).
+					writeBilinear(rgba, width, height, u, v, premultSource, out, (j * w + i) * 4, bilinearSample);
+					continue;
+				}
 			}
 			const sample = sampleAt(u, v);
 			let r = sample[0];
@@ -1365,6 +1522,29 @@ function resampleHqAxisAligned(
 	const rowMargin = Math.abs(scaleV - 1) < 1e-9 ? Infinity : Math.ceil((cubic ? 2 : 1) / Math.min(1, scaleV));
 	const lastSourceRow = trailingRow ?? sourceBottom + rowMargin - 1;
 	// Horizontal pass: premultiplied, rounded to 8 bits, limited to the alpha.
+	// Each destination column's taps, resolved once: the texel each reads (wrapped under a WrapMode, or OUTSIDE_CLAMP for
+	// the clamp colour) and its weight, in tap order. A tap that reads nothing is left out.
+	const tapStart = new Int32Array(w + 1);
+	const tapTexel: number[] = [];
+	const tapWeight: number[] = [];
+	for (let i = 0; i < w; i++) {
+		const t = colTaps[i];
+		for (let q = 0; q < t.weights.length; q++) {
+			let tx = t.first + q;
+			if (edge) {
+				tx = wrapTap(tx, 0, width, edge.mirrorX, edge);
+				if (tx === OUTSIDE_TRANSPARENT) {
+					continue;
+				}
+			} else if (tx < 0 || tx >= width) {
+				continue;
+			}
+			tapTexel.push(tx);
+			tapWeight.push(t.weights[q]);
+		}
+		tapStart[i + 1] = tapTexel.length;
+	}
+	const clampColour: ArrayLike<number> = edge?.clamp ?? [0, 0, 0, 0];
 	const inter = new Uint8Array(rows * w * 4);
 	for (let r = 0; r < rows; r++) {
 		let rowTexel = rowMin + r;
@@ -1382,57 +1562,50 @@ function resampleHqAxisAligned(
 			continue;
 		}
 		const srcRow = rowTexel * width;
+		const clampRow = rowTexel === OUTSIDE_CLAMP;
 		for (let i = 0; i < w; i++) {
-			const t = colTaps[i];
 			let pr = 0;
 			let pg = 0;
 			let pb = 0;
 			let pa = 0;
-			for (let q = 0; q < t.weights.length; q++) {
-				let tx = t.first + q;
-				if (!edge) {
-					// No WrapMode: a tap beyond the bitmap reads nothing (the general path below, specialised for speed).
-					if (tx < 0 || tx >= width) {
-						continue;
-					}
-					const o = (srcRow + tx) * 4;
+			const end = tapStart[i + 1];
+			if (!edge) {
+				for (let k = tapStart[i]; k < end; k++) {
+					const o = (srcRow + tapTexel[k]) * 4;
 					const a = rgba[o + 3];
 					if (a === 0) {
 						continue;
 					}
-					const wq = t.weights[q];
+					const wq = tapWeight[k];
 					const row = a << 8;
 					pr += wq * PREMULTIPLY[row | rgba[o]];
 					pg += wq * PREMULTIPLY[row | rgba[o + 1]];
 					pb += wq * PREMULTIPLY[row | rgba[o + 2]];
 					pa += wq * a;
-					continue;
 				}
-				let px: ArrayLike<number> = rgba;
-				let o = 0;
-				if (edge) {
-					tx = wrapTap(tx, 0, width, edge.mirrorX, edge);
-					if (tx === OUTSIDE_TRANSPARENT) {
+			} else {
+				for (let k = tapStart[i]; k < end; k++) {
+					const tx = tapTexel[k];
+					const clamped = clampRow || tx === OUTSIDE_CLAMP;
+					const px: ArrayLike<number> = clamped ? clampColour : rgba;
+					const o = clamped ? 0 : (srcRow + tx) * 4;
+					const a = px[o + 3];
+					if (a === 0) {
 						continue;
 					}
-				} else if (tx < 0 || tx >= width) {
-					continue;
+					const wq = tapWeight[k];
+					if (clamped && edge.literal) {
+						pr += wq * px[o];
+						pg += wq * px[o + 1];
+						pb += wq * px[o + 2];
+					} else {
+						const row = a << 8;
+						pr += wq * PREMULTIPLY[row | px[o]];
+						pg += wq * PREMULTIPLY[row | px[o + 1]];
+						pb += wq * PREMULTIPLY[row | px[o + 2]];
+					}
+					pa += wq * a;
 				}
-				if (tx === OUTSIDE_CLAMP || rowTexel === OUTSIDE_CLAMP) {
-					px = edge?.clamp ?? [0, 0, 0, 0];
-				} else {
-					o = (srcRow + tx) * 4;
-				}
-				const a = px[o + 3];
-				if (a === 0) {
-					continue;
-				}
-				const wq = t.weights[q];
-				const lit = !!edge?.literal && px === edge.clamp;
-				pr += wq * (lit ? px[o] : Math.round((px[o] * a) / 255));
-				pg += wq * (lit ? px[o + 1] : Math.round((px[o + 1] * a) / 255));
-				pb += wq * (lit ? px[o + 2] : Math.round((px[o + 2] * a) / 255));
-				pa += wq * a;
 			}
 			const alpha = Math.min(255, Math.max(0, Math.round(pa)));
 			const d = (r * w + i) * 4;
@@ -1444,20 +1617,33 @@ function resampleHqAxisAligned(
 		}
 	}
 	const out = new Uint8ClampedArray(w * h * 4);
+	// The straight byte each whole premultiplied byte writes: itself for a premultiplied result.
+	const write = premultOut ? IDENTITY_BYTES : UNPREMULTIPLY_SCALED;
+	// The intermediate rows a destination row reads, in tap order (rows outside the intermediate read nothing).
+	const offsets: number[] = [];
+	const weights: number[] = [];
 	for (let j = 0; j < h; j++) {
 		const t = rowTaps[j];
+		offsets.length = 0;
+		weights.length = 0;
+		for (let q = 0; q < t.weights.length; q++) {
+			const ty = t.first + q - rowMin;
+			if (ty >= 0 && ty < rows) {
+				offsets.push(ty * w * 4);
+				weights.push(t.weights[q]);
+			}
+		}
+		const n = offsets.length;
+		const d0 = j * w * 4;
 		for (let i = 0; i < w; i++) {
+			const x = i * 4;
 			let pr = 0;
 			let pg = 0;
 			let pb = 0;
 			let pa = 0;
-			for (let q = 0; q < t.weights.length; q++) {
-				const ty = t.first + q - rowMin;
-				if (ty < 0 || ty >= rows) {
-					continue;
-				}
-				const o = (ty * w + i) * 4;
-				const wq = t.weights[q];
+			for (let q = 0; q < n; q++) {
+				const o = offsets[q] + x;
+				const wq = weights[q];
 				pr += wq * inter[o];
 				pg += wq * inter[o + 1];
 				pb += wq * inter[o + 2];
@@ -1467,11 +1653,11 @@ function resampleHqAxisAligned(
 			if (alpha === 0) {
 				continue;
 			}
-			const d = (j * w + i) * 4;
-			const k = premultOut ? 1 : 255 / alpha;
-			out[d] = Math.min(alpha, Math.max(0, Math.round(pr))) * k;
-			out[d + 1] = Math.min(alpha, Math.max(0, Math.round(pg))) * k;
-			out[d + 2] = Math.min(alpha, Math.max(0, Math.round(pb))) * k;
+			const d = d0 + x;
+			const row = alpha << 8;
+			out[d] = write[row | Math.min(alpha, Math.max(0, Math.round(pr)))];
+			out[d + 1] = write[row | Math.min(alpha, Math.max(0, Math.round(pg)))];
+			out[d + 2] = write[row | Math.min(alpha, Math.max(0, Math.round(pb)))];
 			out[d + 3] = alpha;
 		}
 	}

@@ -44,10 +44,13 @@ function prevF32(x: number): number {
 /** `a + b` of two float32 values rounded toward minus infinity, exact also when one operand is far smaller. */
 export function addDown(a: number, b: number): number {
 	const s = a + b;
+	const r = Math.fround(s);
+	if (r !== s) {
+		return r < s ? r : down32(s);
+	}
+	// The double sum is a float32: it is exact unless the smaller operand was rounded away (a negative error term).
 	const bb = s - a;
-	const err = a - (s - bb) + (b - bb);
-	const r = down32(s);
-	return Math.fround(s) === s && err < 0 ? prevF32(s) : r;
+	return a - (s - bb) + (b - bb) < 0 ? prevF32(s) : s;
 }
 
 const sub = (a: number, b: number): number => addDown(a, -b);
@@ -188,15 +191,22 @@ export function spanPositions(inv: Mat6, x0: number, y: number, n: number, us: F
 	};
 	const [u0, v0] = at(x0);
 	const [u1, v1] = at(x0 + n);
-	const su = div(sub(u1, u0), n);
-	const sv = div(sub(v1, v0), n);
-	let u = u0;
-	let v = v0;
+	stepDown(u0, div(sub(u1, u0), n), n, us);
+	stepDown(v0, div(sub(v1, v0), n), n, vs);
+}
+
+/** Writes `p`, `p + step`, ... (`n` values, each sum rounded down to float32) to `out`. */
+function stepDown(p: number, step: number, n: number, out: Float64Array): void {
+	if (Number.isInteger(p) && Number.isInteger(step) && Math.abs(p) + n * Math.abs(step) < 16777216) {
+		// Whole float32 values below 2^24 add exactly, so the round-down chain is plain integer stepping.
+		for (let i = 0; i < n; i++) {
+			out[i] = p + i * step;
+		}
+		return;
+	}
 	for (let i = 0; i < n; i++) {
-		us[i] = u;
-		vs[i] = v;
-		u = addDown(u, su);
-		v = addDown(v, sv);
+		out[i] = p;
+		p = addDown(p, step);
 	}
 }
 
