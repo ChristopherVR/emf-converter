@@ -839,7 +839,9 @@ export function layoutPlusLines(codes: readonly number[], advances: readonly num
 				}
 			}
 			lines.push({ start: pos, end: trimEnd(pos, end) });
-			pos = end;
+			// A line of spaces only trims to nothing (`end === pos`): it is one empty line, and the rest of the
+			// line up to its break is consumed, so every pass moves on. A wrap always ends past `pos`.
+			pos = end > pos ? end : e;
 			while (pos < e && codes[pos] === 32 && pos > p) pos++;
 		} while (pos < e);
 		p = e + (codes[e] === 13 && codes[e + 1] === 10 ? 2 : 1);
