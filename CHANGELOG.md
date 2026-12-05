@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 This file is generated from [Conventional Commits](https://www.conventionalcommits.org)
 by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [5.0.9](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.9) - 2026-12-05
+
+### Bug Fixes
+
+- **emf+:** Move past a drawstring line made only of spaces ([6c14057](https://github.com/ChristopherVR/emf-converter/commit/6c140578047ea79e1809b66854a1cdac7438b93f))
+
 ## [5.0.8](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.8) - 2026-12-03
 
 ### Performance
