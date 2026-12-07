@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 This file is generated from [Conventional Commits](https://www.conventionalcommits.org)
 by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [5.0.11](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.11) - 2026-12-07
+
+### Bug Fixes
+
+- Bound software dash rendering work ([3221e60](https://github.com/ChristopherVR/emf-converter/commit/3221e609b653ee8dbdf368944b2cc9b9ffd514cb))
+
 ## [5.0.10](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.10) - 2026-12-07
 
 ### Build & CI
