@@ -41,6 +41,7 @@
  * @module emf-plus-widen
  */
 
+import { dashWorkGuard } from './dash-work';
 import { arcBeziers } from './emf-plus-flatten';
 import { toPlusFix, type DeviceFigure } from './emf-plus-raster';
 import { flattenBezierGdiplus } from './emf-plus-bezier';
@@ -283,7 +284,7 @@ function sidePoints(pts: Pt[], closed: boolean, o: number, pen: DevicePen): Pt[]
 }
 
 /** Splits a figure into its dashes (open polylines) with flags for which ends are the figure's own. */
-function dashFigure(pts: Pt[], closed: boolean, pen: DevicePen, splits?: ReadonlyArray<Pt>): Array<{ pts: Pt[]; first: boolean; last: boolean }> {
+function dashFigure(pts: Pt[], closed: boolean, pen: DevicePen, splits: ReadonlyArray<Pt> | undefined, checkDashWork: () => void): Array<{ pts: Pt[]; first: boolean; last: boolean }> {
 	// With a Round or Triangle DashCap GDI+ keeps each dash's start and ends
 	// its straight part a full pen width early, the caps then reaching half
 	// a width beyond both ends (measured with GraphicsPath.Widen: a 12-pixel
@@ -313,6 +314,7 @@ function dashFigure(pts: Pt[], closed: boolean, pen: DevicePen, splits?: Readonl
 	let phase = (((pen.dashOffset - (closed ? shorten : 0)) % total) + total) % total;
 	let idx = 0;
 	while (phase >= dash[idx]) {
+		checkDashWork();
 		phase -= dash[idx];
 		idx = (idx + 1) % dash.length;
 	}
@@ -334,6 +336,7 @@ function dashFigure(pts: Pt[], closed: boolean, pen: DevicePen, splits?: Readonl
 		let segLen = lengths[i];
 		let t0 = 0;
 		while (segLen - t0 > remaining + 1e-9) {
+			checkDashWork();
 			t0 += remaining;
 			const q = { x: a.x + ((b.x - a.x) * t0) / segLen, y: a.y + ((b.y - a.y) * t0) / segLen };
 			if (on && cur) {
@@ -376,7 +379,7 @@ function dashFigure(pts: Pt[], closed: boolean, pen: DevicePen, splits?: Readonl
  * adjusted for the caps (even entries a pen width shorter, odd ones longer, a dash at least 0.001 of a width) and starts `dashOffset` into
  * the figure less one pen width (a closed figure).
  */
-function dashPiecesSingle(raw: ReadonlyArray<number>, pen: DevicePen): Array<{ pts: Pt[]; first: boolean; last: boolean }> {
+function dashPiecesSingle(raw: ReadonlyArray<number>, pen: DevicePen, checkDashWork: () => void): Array<{ pts: Pt[]; first: boolean; last: boolean }> {
 	const width = down32(pen.dashCapWidth ?? 2 * pen.half);
 	const least = down32(Math.fround(0.001) * width);
 	const dash = (pen.dash as number[]).map((v, i) => {
@@ -394,7 +397,7 @@ function dashPiecesSingle(raw: ReadonlyArray<number>, pen: DevicePen): Array<{ p
 	if (pts.length > 1 && pts[0].x === pts[pts.length - 1].x && pts[0].y === pts[pts.length - 1].y) {
 		pts.pop();
 	}
-	return dashF32(pts, true, dash, down32(down32(pen.dashOffset) - width)).map((d) => ({ pts: d, first: false, last: false }));
+	return dashF32(pts, true, dash, down32(down32(pen.dashOffset) - width), checkDashWork).map((d) => ({ pts: d, first: false, last: false }));
 }
 
 /**
@@ -539,6 +542,7 @@ function innerBoundary(pts: Pt[], d: number, pen: DevicePen): Pt[] {
 export function widenFigures(figures: ReadonlyArray<DeviceFigure>, pen: DevicePen): Pt[][] {
 	const polys: Pt[][] = [];
 	const h = pen.half;
+	const checkDashWork = dashWorkGuard();
 	for (const fig of figures) {
 		const pts = cleanPoints(fig.pts, fig.closed);
 		if (pts.length < 2) {
@@ -582,9 +586,9 @@ export function widenFigures(figures: ReadonlyArray<DeviceFigure>, pen: DevicePe
 		// The doubled pen of an Inset stroke with Round dash caps is cut and capped in GDI+'s single precision (`emf-plus-widen-f32.ts`).
 		const single = !!pen.dash && !!pen.doubleRoundCap && pen.dashCap === 2 && closed;
 		const pieces = single
-			? dashPiecesSingle(fig.pts, pen)
+			? dashPiecesSingle(fig.pts, pen, checkDashWork)
 			: pen.dash
-				? dashFigure(pts, closed, dashPen, fig.splits)
+				? dashFigure(pts, closed, dashPen, fig.splits, checkDashWork)
 				: [{ pts, first: true, last: true }];
 		const pieceClosed = !pen.dash && closed;
 		for (const piece of pieces) {

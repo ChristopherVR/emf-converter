@@ -23,6 +23,7 @@
  * @module software-raster-stroke
  */
 
+import { dashWorkGuard } from './dash-work';
 import { invertMatrix, type Matrix, type Polyline } from './canvas-path';
 
 /** The stroke parameters of a Canvas 2D context. */
@@ -72,9 +73,14 @@ function dedupe(poly: Polyline): Piece {
 }
 
 /** Splits a piece into its dashes (Canvas `setLineDash` / `lineDashOffset` semantics). */
-function dashPiece(piece: Piece, dash: ReadonlyArray<number>, offset: number): Piece[] {
+function dashPiece(
+	piece: Piece,
+	dash: ReadonlyArray<number>,
+	offset: number,
+	checkDashWork: () => void,
+): Piece[] {
 	const total = dash.reduce((s, d) => s + d, 0);
-	if (!(total > 0)) {
+	if (!Number.isFinite(total) || !(total > 0)) {
 		return [piece];
 	}
 	const p = piece.pts;
@@ -90,6 +96,7 @@ function dashPiece(piece: Piece, dash: ReadonlyArray<number>, offset: number): P
 	}
 	let idx = 0;
 	while (phase > 0 && phase >= dash[idx]) {
+		checkDashWork();
 		phase -= dash[idx];
 		idx = (idx + 1) % dash.length;
 	}
@@ -107,6 +114,7 @@ function dashPiece(piece: Piece, dash: ReadonlyArray<number>, offset: number): P
 		const len = Math.hypot(bx - ax, by - ay);
 		let pos = 0;
 		while (len - pos > remaining) {
+			checkDashWork();
 			pos += remaining;
 			const t = pos / len;
 			const x = ax + (bx - ax) * t;
@@ -357,6 +365,7 @@ export function strokeCenterlines(polys: ReadonlyArray<Polyline>, m: Readonly<Ma
 		return [];
 	}
 	const out: Polyline[] = [];
+	const checkDashWork = dashWorkGuard();
 	for (const poly of polys) {
 		const user: Polyline = { pts: new Array(poly.pts.length), smooth: poly.smooth, closed: poly.closed };
 		for (let i = 0; i < poly.pts.length; i += 2) {
@@ -366,7 +375,7 @@ export function strokeCenterlines(polys: ReadonlyArray<Polyline>, m: Readonly<Ma
 			user.pts[i + 1] = inv[1] * x + inv[3] * y + inv[5];
 		}
 		const base = dedupe(user);
-		const pieces = params.lineDash.length > 0 ? dashPiece(base, params.lineDash, params.lineDashOffset) : [base];
+		const pieces = params.lineDash.length > 0 ? dashPiece(base, params.lineDash, params.lineDashOffset, checkDashWork) : [base];
 		for (const piece of pieces) {
 			const pts = piece.pts;
 			for (let i = 0; i < pts.length; i += 2) {
@@ -402,6 +411,7 @@ export function strokeToRings(
 	const rDev = Math.max(1e-6, (params.lineWidth / 2) * scale);
 	const step = rDev <= tolerance ? Math.PI / 2 : Math.max(0.05, 2 * Math.acos(1 - tolerance / rDev));
 	const rings: number[][] = [];
+	const checkDashWork = dashWorkGuard();
 	for (const poly of polys) {
 		const user: Polyline = { pts: new Array(poly.pts.length), smooth: poly.smooth, closed: poly.closed };
 		for (let i = 0; i < poly.pts.length; i += 2) {
@@ -412,7 +422,7 @@ export function strokeToRings(
 		}
 		const hadSegment = poly.pts.length >= 4;
 		const base = dedupe(user);
-		const pieces = params.lineDash.length > 0 ? dashPiece(base, params.lineDash, params.lineDashOffset) : [base];
+		const pieces = params.lineDash.length > 0 ? dashPiece(base, params.lineDash, params.lineDashOffset, checkDashWork) : [base];
 		for (const piece of pieces) {
 			for (const ring of outlinePiece(piece, params, step, hadSegment)) {
 				for (let i = 0; i < ring.length; i += 2) {

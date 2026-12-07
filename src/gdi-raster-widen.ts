@@ -69,6 +69,7 @@
  * @module gdi-raster-widen
  */
 
+import { dashWorkGuard } from './dash-work';
 import { flattenBezierPath, ellipseBeziers, ellipseBeziersBox, GdiRasterPath, type GdiFigure } from './gdi-raster';
 
 /** Cap style (`PS_ENDCAP_*`). */
@@ -950,6 +951,7 @@ function dashPieces(
 	pattern: number[],
 	shorten: number,
 	wholePixelVectors: boolean,
+	checkDashWork: () => void,
 	metric?: [number, number],
 	matrix?: Matrix,
 ): DashPiece[] {
@@ -995,6 +997,7 @@ function dashPieces(
 		}
 		let t = 0;
 		while (len - t > left || (left === 0 && on)) {
+			checkDashWork();
 			t += left;
 			const q: Pt = [cutCoordinate(x0, dir[0], t, len), cutCoordinate(y0, dir[1], t, len)];
 			if (on && cur) {
@@ -1079,6 +1082,7 @@ export function widenPath(path: GdiRasterPath, opts: WidenOptions): number[][] {
 	}
 	const out: number[][] = [];
 	const dashed = !!opts.dashes && opts.dashes.length > 0;
+	const checkDashWork = dashWorkGuard();
 	for (const fig of path.figures) {
 		const outliner = new Outliner(opts, out);
 		// Distinct points, and per remaining segment the curve tangent GDI
@@ -1114,7 +1118,7 @@ export function widenPath(path: GdiRasterPath, opts: WidenOptions): number[][] {
 			const shorten = opts.cap === 'flat' || opts.shortenDashes === false ? 0 : opts.dashMetric ? opts.width / opts.dashMetric[0] : opts.width;
 			const runTangents = closed ? [...dirs, undefined] : dirs;
 			const runCurves = closed ? [...curves, !!fig.roundWiden] : curves;
-			for (const piece of dashPieces(run, runTangents, runCurves, opts.dashes as number[], shorten, !!opts.wholePixelDashVectors, opts.dashMetric, opts.deviceNib ? opts.matrix : undefined)) {
+			for (const piece of dashPieces(run, runTangents, runCurves, opts.dashes as number[], shorten, !!opts.wholePixelDashVectors, checkDashWork, opts.dashMetric, opts.deviceNib ? opts.matrix : undefined)) {
 				// Every piece segment keeps its path direction, zero-length ones included: native WidenPath joins them, so a dash that
 				// starts or ends on a flattened vertex follows the segment it was cut from.
 				const pts: Pt[] = piece.pts;

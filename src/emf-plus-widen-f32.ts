@@ -10,6 +10,7 @@
  * @module emf-plus-widen-f32
  */
 
+import { dashWorkGuard } from './dash-work';
 import { down32 } from './float32-down';
 
 export interface PointF {
@@ -113,7 +114,7 @@ export function offsetPointF32(p: PointF, g: { gx: number; gy: number }, o: numb
  * length is single precision; a cut point is `cur + (next - cur) * (dashRemaining / segmentRemaining)` and the rest of the segment is
  * `segmentRemaining - dashRemaining`, not recomputed from the cut point.
  */
-export function dashF32(pts: ReadonlyArray<PointF>, closed: boolean, dash: ReadonlyArray<number>, offset: number): PointF[][] {
+export function dashF32(pts: ReadonlyArray<PointF>, closed: boolean, dash: ReadonlyArray<number>, offset: number, checkDashWork = dashWorkGuard()): PointF[][] {
 	const n = pts.length;
 	if (n < 2 || dash.length === 0) {
 		return [];
@@ -122,7 +123,7 @@ export function dashF32(pts: ReadonlyArray<PointF>, closed: boolean, dash: Reado
 	for (const d of dash) {
 		total = add(total, d);
 	}
-	if (!(total > 0)) {
+	if (!Number.isFinite(total) || !(total > 0)) {
 		return [];
 	}
 	// GpModF(offset, total), then the element holding the offset and what is left of it.
@@ -131,7 +132,8 @@ export function dashF32(pts: ReadonlyArray<PointF>, closed: boolean, dash: Reado
 		rem = add(rem, total);
 	}
 	let idx = 0;
-	for (let guard = 0; guard < 1_000_000; guard++) {
+	while (true) {
+		checkDashWork();
 		const d = dash[idx % dash.length];
 		if (d > rem) {
 			rem = sub(d, rem);
@@ -162,7 +164,7 @@ export function dashF32(pts: ReadonlyArray<PointF>, closed: boolean, dash: Reado
 	const out: PointF[][] = [];
 	let run: PointF[] | null = null;
 	const tiny = (a: PointF, b: PointF): boolean => Math.abs(sub(a.x, b.x)) < EPSILON && Math.abs(sub(a.y, b.y)) < EPSILON;
-	for (let guard = 0; k < n && guard < 10_000_000; guard++) {
+	while (k < n) {
 		const next = pts[k];
 		if (dashRem > segRem) {
 			dashRem = sub(dashRem, segRem);
@@ -184,6 +186,7 @@ export function dashF32(pts: ReadonlyArray<PointF>, closed: boolean, dash: Reado
 				segRem = lengths[k];
 			}
 		} else {
+			checkDashWork();
 			const t = div(dashRem, segRem);
 			const q = { x: add(mul(sub(next.x, cur.x), t), cur.x), y: add(mul(sub(next.y, cur.y), t), cur.y) };
 			segRem = sub(segRem, dashRem);
