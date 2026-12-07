@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 This file is generated from [Conventional Commits](https://www.conventionalcommits.org)
 by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [5.0.10](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.10) - 2026-12-07
+
+### Build & CI
+
+- Add free malware screening for files and GitHub comments ([264524a](https://github.com/ChristopherVR/emf-converter/commit/264524ac0cf1f89b326515ed11bcbd62eb8422e6))
+
 ## [5.0.9](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.9) - 2026-12-05
 
 ### Bug Fixes
