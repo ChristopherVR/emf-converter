@@ -25,6 +25,13 @@ SECRET = re.compile(r"\b(?:personal access token|recovery code|one[- ]time code|
 SUBMIT = re.compile(r"\b(?:enter|paste|submit|provide|upload|send)\b", re.I)
 COMMAND_PIPE = re.compile(r"\b(?:curl|wget)\b[^\n|]{0,400}\|\s*(?:sudo\s+)?(?:bash|sh|zsh)\b", re.I)
 
+# Keep transfer and execution signals on the same bounded line. Never decode or run text.
+PS_FETCH = re.compile(r"\b(?:irm|iwr|invoke-restmethod|invoke-webrequest)\b|\b(?:downloadstring|downloadfile)\s*\(", re.I)
+PS_EVAL = re.compile(r"\b(?:iex|invoke-expression)\b|\bscriptblock\s*\]\s*::\s*create", re.I)
+NETWORK_URI = re.compile(r"https?://[^\s<>()]+", re.I)
+ENCODED_SHELL = re.compile(r"\b(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)\b[^\r\n]{0,240}(?:^|[ \t])-(?:enc|encodedcommand)(?=[\s:=]|$)", re.I)
+NATIVE_TRANSFER = re.compile(r"\b(?:certutil(?:\.exe)?[^\r\n]{0,160}-urlcache\b|bitsadmin(?:\.exe)?[^\r\n]{0,160}/transfer\b|mshta(?:\.exe)?[ \t]+https?://)", re.I)
+
 def scan(value):
     if not isinstance(value, str):
         return set()
@@ -32,6 +39,12 @@ def scan(value):
     flags = set()
     if COMMAND_PIPE.search(value):
         flags.add("M01")
+    for line in value.splitlines():
+        line = line[:2048]
+        if NETWORK_URI.search(line) and PS_FETCH.search(line) and PS_EVAL.search(line):
+            flags.add("M04")
+        if ENCODED_SHELL.search(line) or (NETWORK_URI.search(line) and NATIVE_TRANSFER.search(line)):
+            flags.add("M05")
     for hit in EXTERNAL.finditer(value):
         start, end = hit.span()
         vicinity = value[max(0, start - 180):min(len(value), end + 180)]

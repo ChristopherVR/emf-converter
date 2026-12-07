@@ -21,6 +21,32 @@ class ScannerTests(unittest.TestCase):
     def test_credential_request(self):
         self.assertEqual(scanner.scan("Enter your personal access token at https://fixture.invalid/placeholder."),
                          {"M03"})
+    def test_powershell_remote_eval_terms_are_correlated(self):
+        self.assertEqual(scanner.scan("Notes: invoke-webrequest, invoke-expression, https://fixture.invalid/placeholder."), {"M04"})
+        self.assertEqual(scanner.scan("See invoke-expression documentation."), set())
+        self.assertEqual(scanner.scan("invoke-webrequest https://fixture.invalid/placeholder"), set())
+        self.assertEqual(scanner.scan("invoke-expression example.\nhttps://fixture.invalid/placeholder invoke-webrequest"), set())
+
+    def test_encoded_shell_and_native_transfer_indicators(self):
+        self.assertEqual(scanner.scan("Example markers: PowerShell -EncodedCommand [placeholder]"), {"M05"})
+        self.assertEqual(scanner.scan("Notes: certutil -urlcache, https://fixture.invalid/placeholder."), {"M05"})
+        self.assertEqual(scanner.scan("Use certutil to examine a local certificate."), set())
+        self.assertEqual(scanner.scan("Discuss encoded command logging in PowerShell."), set())
+
+    def test_added_rule_render_for_edits_and_inline_reviews(self):
+        phrase = "Example markers: PowerShell -EncodedCommand [placeholder]"
+        events = (
+            ("issues", {"action": "edited", "issue": {"number": 123, "body": phrase}}, "/issues/123"),
+            ("pull_request_review_comment", {"action": "edited", "pull_request": {"number": 123},
+             "comment": {"id": 456, "body": phrase}}, "/pull/123#discussion_r456"),
+        )
+        for event, payload, fragment in events:
+            with self.subTest(event=event):
+                result = scanner.render(*scanner.inspect(event, payload, "example/demo"))
+                self.assertIn(fragment, result)
+                self.assertIn("M05", result)
+                self.assertNotIn("[placeholder]", result)
+
     def test_comment_summary_uses_only_validated_metadata(self):
         payload = {"action": "created", "issue": {"number": 123, "pull_request": {}},
                    "comment": {"id": 456, "html_url": "https://fixture.invalid/injected",
