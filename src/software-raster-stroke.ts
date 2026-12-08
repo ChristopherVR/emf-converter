@@ -23,7 +23,7 @@
  * @module software-raster-stroke
  */
 
-import { dashWorkGuard } from './dash-work';
+import { advanceDashPhase, clipSegmentToBox, dashWorkGuard, transformClipBox, type ClipBox } from './dash-work';
 import { invertMatrix, type Matrix, type Polyline } from './canvas-path';
 
 /** The stroke parameters of a Canvas 2D context. */
@@ -78,6 +78,7 @@ function dashPiece(
 	dash: ReadonlyArray<number>,
 	offset: number,
 	checkDashWork: () => void,
+	clip?: ClipBox,
 ): Piece[] {
 	const total = dash.reduce((s, d) => s + d, 0);
 	if (!Number.isFinite(total) || !(total > 0)) {
@@ -105,6 +106,7 @@ function dashPiece(
 	const out: Piece[] = [];
 	let cur: Piece | null = on ? { pts: [p[0], p[1]], smooth: [false], closed: false } : null;
 	const startsOn = on;
+	let firstAtOrigin = startsOn;
 	for (let s = 0; s < segCount; s++) {
 		const ax = p[s * 2];
 		const ay = p[s * 2 + 1];
@@ -112,13 +114,49 @@ function dashPiece(
 		const bx = p[bi * 2];
 		const by = p[bi * 2 + 1];
 		const len = Math.hypot(bx - ax, by - ay);
+		let u0 = 0;
+		let u1 = 1;
+		if (clip && len > 0) {
+			const span = clipSegmentToBox(ax, ay, bx, by, clip);
+			if (!span) {
+				if (s === 0) {
+					firstAtOrigin = false;
+				}
+				if (on && cur && cur.pts.length >= 4) {
+					out.push(cur);
+				}
+				cur = null;
+				({ idx, remaining, on } = advanceDashPhase(dash, total, idx, remaining, on, len));
+				continue;
+			}
+			[u0, u1] = span;
+		}
+		const clipped = u0 > 0 || u1 < 1;
+		const sx = u0 > 0 ? ax + (bx - ax) * u0 : ax;
+		const sy = u0 > 0 ? ay + (by - ay) * u0 : ay;
+		const ex = u1 < 1 ? ax + (bx - ax) * u1 : bx;
+		const ey = u1 < 1 ? ay + (by - ay) * u1 : by;
+		if (u0 > 0) {
+			if (s === 0) {
+				firstAtOrigin = false;
+			}
+			if (on && cur && cur.pts.length >= 4) {
+				out.push(cur);
+			}
+			cur = null;
+			({ idx, remaining, on } = advanceDashPhase(dash, total, idx, remaining, on, u0 * len));
+			if (on) {
+				cur = { pts: [sx, sy], smooth: [false], closed: false, dir: [(bx - ax) / len, (by - ay) / len] };
+			}
+		}
+		const subLen = clipped ? (u1 - u0) * len : len;
 		let pos = 0;
-		while (len - pos > remaining) {
+		while (subLen - pos > remaining) {
 			checkDashWork();
 			pos += remaining;
-			const t = pos / len;
-			const x = ax + (bx - ax) * t;
-			const y = ay + (by - ay) * t;
+			const t = pos / subLen;
+			const x = clipped ? sx + (ex - sx) * t : ax + (bx - ax) * t;
+			const y = clipped ? sy + (ey - sy) * t : ay + (by - ay) * t;
 			if (on && cur) {
 				cur.pts.push(x, y);
 				cur.smooth.push(false);
@@ -136,14 +174,24 @@ function dashPiece(
 			idx = (idx + 1) % dash.length;
 			remaining = dash[idx];
 		}
-		remaining -= len - pos;
-		if (on && cur) {
+		remaining -= subLen - pos;
+		if (u1 < 1) {
+			if (on && cur) {
+				cur.pts.push(ex, ey);
+				cur.smooth.push(false);
+				if (cur.pts.length >= 4) {
+					out.push(cur);
+				}
+				cur = null;
+			}
+			({ idx, remaining, on } = advanceDashPhase(dash, total, idx, remaining, on, (1 - u1) * len));
+		} else if (on && cur) {
 			cur.pts.push(bx, by);
 			cur.smooth.push(bi === 0 ? false : piece.smooth[bi]);
 		}
 	}
 	if (on && cur) {
-		if (piece.closed && startsOn && out.length > 0) {
+		if (piece.closed && firstAtOrigin && out.length > 0) {
 			// The dash running through the closing point continues into the first dash.
 			const first = out.shift()!;
 			cur.pts.push(...first.pts.slice(2));
@@ -359,11 +407,13 @@ function outlinePiece(piece: Piece, params: StrokeParams, step: number, hadSegme
  * input for hairline drawing. Pieces keep their `closed` flag (an undashed
  * closed subpath stays closed).
  */
-export function strokeCenterlines(polys: ReadonlyArray<Polyline>, m: Readonly<Matrix>, params: StrokeParams): Polyline[] {
+export function strokeCenterlines(polys: ReadonlyArray<Polyline>, m: Readonly<Matrix>, params: StrokeParams, clip?: ClipBox): Polyline[] {
 	const inv = invertMatrix(m);
 	if (!inv) {
 		return [];
 	}
+	const invScale = Math.max(Math.hypot(inv[0], inv[1]), Math.hypot(inv[2], inv[3]), 1);
+	const userClip = clip ? transformClipBox(clip, inv, Math.max(4, (params.lineWidth / 2) * Math.max(2, params.miterLimit) + 4 * invScale)) : undefined;
 	const out: Polyline[] = [];
 	const checkDashWork = dashWorkGuard();
 	for (const poly of polys) {
@@ -375,7 +425,7 @@ export function strokeCenterlines(polys: ReadonlyArray<Polyline>, m: Readonly<Ma
 			user.pts[i + 1] = inv[1] * x + inv[3] * y + inv[5];
 		}
 		const base = dedupe(user);
-		const pieces = params.lineDash.length > 0 ? dashPiece(base, params.lineDash, params.lineDashOffset, checkDashWork) : [base];
+		const pieces = params.lineDash.length > 0 ? dashPiece(base, params.lineDash, params.lineDashOffset, checkDashWork, userClip) : [base];
 		for (const piece of pieces) {
 			const pts = piece.pts;
 			for (let i = 0; i < pts.length; i += 2) {
@@ -401,11 +451,14 @@ export function strokeToRings(
 	m: Readonly<Matrix>,
 	params: StrokeParams,
 	tolerance: number,
+	clip?: ClipBox,
 ): number[][] {
 	const inv = invertMatrix(m);
 	if (!inv || !(params.lineWidth > 0)) {
 		return [];
 	}
+	const invScale = Math.max(Math.hypot(inv[0], inv[1]), Math.hypot(inv[2], inv[3]), 1);
+	const userClip = clip ? transformClipBox(clip, inv, Math.max(4, (params.lineWidth / 2) * Math.max(2, params.miterLimit) + 4 * invScale)) : undefined;
 	// Largest device-space radius a user-space round join can have.
 	const scale = Math.max(Math.hypot(m[0], m[1]), Math.hypot(m[2], m[3]));
 	const rDev = Math.max(1e-6, (params.lineWidth / 2) * scale);
@@ -422,7 +475,7 @@ export function strokeToRings(
 		}
 		const hadSegment = poly.pts.length >= 4;
 		const base = dedupe(user);
-		const pieces = params.lineDash.length > 0 ? dashPiece(base, params.lineDash, params.lineDashOffset, checkDashWork) : [base];
+		const pieces = params.lineDash.length > 0 ? dashPiece(base, params.lineDash, params.lineDashOffset, checkDashWork, userClip) : [base];
 		for (const piece of pieces) {
 			for (const ring of outlinePiece(piece, params, step, hadSegment)) {
 				for (let i = 0; i < ring.length; i += 2) {

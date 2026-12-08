@@ -10,7 +10,7 @@
  * @module emf-plus-widen-f32
  */
 
-import { dashWorkGuard } from './dash-work';
+import { advanceDashPhase, clipSegmentToBox, dashWorkGuard, type ClipBox } from './dash-work';
 import { down32 } from './float32-down';
 
 export interface PointF {
@@ -114,7 +114,7 @@ export function offsetPointF32(p: PointF, g: { gx: number; gy: number }, o: numb
  * length is single precision; a cut point is `cur + (next - cur) * (dashRemaining / segmentRemaining)` and the rest of the segment is
  * `segmentRemaining - dashRemaining`, not recomputed from the cut point.
  */
-export function dashF32(pts: ReadonlyArray<PointF>, closed: boolean, dash: ReadonlyArray<number>, offset: number, checkDashWork = dashWorkGuard()): PointF[][] {
+export function dashF32(pts: ReadonlyArray<PointF>, closed: boolean, dash: ReadonlyArray<number>, offset: number, checkDashWork = dashWorkGuard(), clip?: ClipBox): PointF[][] {
 	const n = pts.length;
 	if (n < 2 || dash.length === 0) {
 		return [];
@@ -164,8 +164,95 @@ export function dashF32(pts: ReadonlyArray<PointF>, closed: boolean, dash: Reado
 	const out: PointF[][] = [];
 	let run: PointF[] | null = null;
 	const tiny = (a: PointF, b: PointF): boolean => Math.abs(sub(a.x, b.x)) < EPSILON && Math.abs(sub(a.y, b.y)) < EPSILON;
+	let atSegStart = true;
 	while (k < n) {
 		const next = pts[k];
+		if (clip && atSegStart && segRem > 0) {
+			const span = clipSegmentToBox(cur.x, cur.y, next.x, next.y, clip);
+			if (!span) {
+				if (on && run && run.length > 1) {
+					out.push(run);
+				}
+				run = null;
+				const adv = advanceDashPhase(dash, total, (nextIdx - 1) % dash.length, dashRem, on, segRem);
+				nextIdx = adv.idx + 1;
+				dashRem = f(adv.remaining);
+				on = adv.on;
+				cur = next;
+				k++;
+				if (k < n) {
+					segRem = lengths[k];
+				}
+				continue;
+			}
+			const [u0, u1] = span;
+			if (u0 > 0 || u1 < 1) {
+				const segStart = cur;
+				const segTotal = segRem;
+				if (u0 > 0) {
+					if (on && run && run.length > 1) {
+						out.push(run);
+					}
+					run = null;
+					const adv = advanceDashPhase(dash, total, (nextIdx - 1) % dash.length, dashRem, on, u0 * segTotal);
+					nextIdx = adv.idx + 1;
+					dashRem = f(adv.remaining);
+					on = adv.on;
+					cur = { x: f(segStart.x + (next.x - segStart.x) * u0), y: f(segStart.y + (next.y - segStart.y) * u0) };
+				}
+				const endPt = u1 < 1 ? { x: f(segStart.x + (next.x - segStart.x) * u1), y: f(segStart.y + (next.y - segStart.y) * u1) } : next;
+				let subRem = (u1 - u0) * segTotal;
+				while (subRem > 0 && dashRem <= subRem) {
+					checkDashWork();
+					const t = dashRem / subRem;
+					const q = { x: f(cur.x + (endPt.x - cur.x) * t), y: f(cur.y + (endPt.y - cur.y) * t) };
+					subRem -= dashRem;
+					if (on) {
+						if (!tiny(cur, q)) {
+							run ??= [cur];
+							run.push(q);
+							out.push(run);
+						} else if (run && run.length > 1) {
+							out.push(run);
+						}
+						run = null;
+					}
+					cur = q;
+					dashRem = dash[nextIdx % dash.length];
+					nextIdx++;
+					on = !on;
+				}
+				dashRem = f(dashRem - subRem);
+				if (on) {
+					if (tiny(cur, endPt)) {
+						if (run && run.length > 1) {
+							out.push(run);
+						}
+						run = null;
+					} else {
+						run ??= [cur];
+						run.push(endPt);
+					}
+				}
+				if (u1 < 1) {
+					if (on && run && run.length > 1) {
+						out.push(run);
+					}
+					run = null;
+					const adv = advanceDashPhase(dash, total, (nextIdx - 1) % dash.length, dashRem, on, (1 - u1) * segTotal);
+					nextIdx = adv.idx + 1;
+					dashRem = f(adv.remaining);
+					on = adv.on;
+				}
+				cur = next;
+				k++;
+				if (k < n) {
+					segRem = lengths[k];
+				}
+				continue;
+			}
+			atSegStart = false;
+		}
 		if (dashRem > segRem) {
 			dashRem = sub(dashRem, segRem);
 			if (on) {
@@ -182,6 +269,7 @@ export function dashF32(pts: ReadonlyArray<PointF>, closed: boolean, dash: Reado
 			}
 			cur = next;
 			k++;
+			atSegStart = true;
 			if (k < n) {
 				segRem = lengths[k];
 			}

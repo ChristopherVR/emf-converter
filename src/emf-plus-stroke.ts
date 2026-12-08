@@ -59,6 +59,7 @@ import { DashExpansionLimit } from './dash-work';
 import { clipStraightDash } from './emf-plus-viewport-dash';
 import { customCapGeometry } from './emf-plus-custom-cap';
 import { nominalLineCoverage, recordNominalFigures, type NominalFigure } from './emf-plus-nominal-line';
+import { clipBoxFromRect } from './dash-work';
 import { widenFigures, type DevicePen } from './emf-plus-widen';
 import { insetStrokeCoverage } from './emf-plus-inset-outline';
 import { mulMatrix } from './emf-plus-brush-gradient';
@@ -452,6 +453,11 @@ function strokeGdiplus(
 	}
 	const width = (pen.width || 1) * frame.unit;
 	const devicePen = framePen(pen, frame.unit, nib);
+	const clipMargin = Math.max(4, devicePen.half * Math.max(4, devicePen.miterLimit) * (devicePen.inset ? 2 : 1) + 4);
+	const clip = clipBoxFromRect(size.w, size.h, invertAffine(frame.toDevice), clipMargin);
+	if (clip) {
+		devicePen.clip = clip;
+	}
 	const antialias = mode === 'gdiplus-aa';
 	const toFix = (poly: ReadonlyArray<{ x: number; y: number }>): number[] => {
 		const m = frame.toDevice;
@@ -654,6 +660,14 @@ function penOutlineWorld(
 	}
 	const width = (pen.width || 1) * frame.unit;
 	const devicePen = framePen(pen, frame.unit, nib);
+	const size = surfaceSize(rCtx.ctx);
+	if (size) {
+		const clipMargin = Math.max(4, devicePen.half * Math.max(4, devicePen.miterLimit) * (devicePen.inset ? 2 : 1) + 4);
+		const clip = clipBoxFromRect(size.w, size.h, invertAffine(frame.toDevice), clipMargin);
+		if (clip) {
+			devicePen.clip = clip;
+		}
+	}
 	const outline = hasCustomCap(pen) ? customCapOutline(figures, width, devicePen, pen) : widenFigures(figures, devicePen);
 	const m = mulMatrix(deviceInv, frame.toDevice);
 	return outline.map((poly) => poly.map((p) => ({ x: m[0] * p.x + m[2] * p.y + m[4], y: m[1] * p.x + m[3] * p.y + m[5] })));

@@ -622,7 +622,13 @@ export function paintRasterPath(rCtx: EmfGdiReplayCtx, path: GdiRasterPath, opts
 		if (!penIsWidened(rCtx)) {
 			return false;
 		}
-		const polys = widenPath(filled ? withoutCurveTangents(path) : path, penWidenOptions(rCtx, opts));		paintSpansDeferred(rCtx, fillPolygonSpans(polys, true), { kind: 'solid', rgb: rgbOf(state.penColor) }, state.rop2);
+		const canvas = (ctx as { canvas?: { width?: number; height?: number } }).canvas;
+		const widenOpts = penWidenOptions(rCtx, opts);
+		if (canvas && canvas.width && canvas.height) {
+			widenOpts.clip = { minX: 0, minY: 0, maxX: canvas.width * 16, maxY: canvas.height * 16 };
+		}
+		const polys = widenPath(filled ? withoutCurveTangents(path) : path, widenOpts);
+		paintSpansDeferred(rCtx, fillPolygonSpans(polys, true), { kind: 'solid', rgb: rgbOf(state.penColor) }, state.rop2);
 		return true;
 	}
 	const pattern = cosmeticStyle(state.penFlags ?? state.penStyle, state.penUserStyle);

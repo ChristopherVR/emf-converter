@@ -41,7 +41,7 @@
  * @module emf-plus-widen
  */
 
-import { dashWorkGuard } from './dash-work';
+import { advanceDashPhase, clipSegmentToBox, dashWorkGuard, type ClipBox } from './dash-work';
 import { arcBeziers } from './emf-plus-flatten';
 import { toPlusFix, type DeviceFigure } from './emf-plus-raster';
 import { flattenBezierGdiplus } from './emf-plus-bezier';
@@ -83,6 +83,8 @@ export interface DevicePen {
 	doubleRoundCap?: boolean;
 	/** The width the dash caps shorten the pattern by when it is not the pen's own (an Inset pen is widened at twice its width, its pattern adjusted for the pen's own). */
 	dashCapWidth?: number;
+	/** Optional clip bounds in pen-frame space: dashes wholly outside are skipped in O(1) while preserving phase. */
+	clip?: ClipBox;
 }
 
 type Pt = { x: number; y: number };
@@ -333,30 +335,71 @@ function dashFigure(pts: Pt[], closed: boolean, pen: DevicePen, splits: Readonly
 	for (let i = 0; i + 1 < path.length; i++) {
 		const a = path[i];
 		const b = path[i + 1];
-		let segLen = lengths[i];
+		const segLen = lengths[i];
+		let u0 = 0;
+		let u1 = 1;
+		if (pen.clip && segLen > 0) {
+			const span = clipSegmentToBox(a.x, a.y, b.x, b.y, pen.clip);
+			if (!span) {
+				if (on && cur && cur.length > 1) {
+					out.push({ pts: cur, first: curFirst, last: false });
+				}
+				cur = null;
+				({ idx, remaining, on } = advanceDashPhase(dash, total, idx, remaining, on, segLen));
+				continue;
+			}
+			[u0, u1] = span;
+		}
+		const clipped = u0 > 0 || u1 < 1;
+		const pStart = u0 > 0 ? { x: a.x + (b.x - a.x) * u0, y: a.y + (b.y - a.y) * u0 } : a;
+		const pEnd = u1 < 1 ? { x: a.x + (b.x - a.x) * u1, y: a.y + (b.y - a.y) * u1 } : b;
+		if (u0 > 0) {
+			if (on && cur && cur.length > 1) {
+				out.push({ pts: cur, first: curFirst, last: false });
+			}
+			cur = null;
+			({ idx, remaining, on } = advanceDashPhase(dash, total, idx, remaining, on, u0 * segLen));
+			if (on) {
+				cur = [pStart];
+				curFirst = false;
+			}
+		}
+		const subLen = clipped ? (u1 - u0) * segLen : segLen;
 		let t0 = 0;
-		while (segLen - t0 > remaining + 1e-9) {
+		while (subLen - t0 > remaining + 1e-9) {
 			checkDashWork();
 			t0 += remaining;
-			const q = { x: a.x + ((b.x - a.x) * t0) / segLen, y: a.y + ((b.y - a.y) * t0) / segLen };
+			const q = clipped
+				? { x: pStart.x + ((pEnd.x - pStart.x) * t0) / subLen, y: pStart.y + ((pEnd.y - pStart.y) * t0) / subLen }
+				: { x: a.x + ((b.x - a.x) * t0) / segLen, y: a.y + ((b.y - a.y) * t0) / segLen };
+			const segDist = clipped ? u0 * segLen + t0 : t0;
 			if (on && cur) {
 				cur.push(q);
 				// A dash of an open line whose cap would reach the line's end (the line ends within half a pen width of its straight part) is
 				// the line's last dash: it ends where its straight part does, under the line's own end cap (measured: a Flat end cap there).
-				out.push({ pts: cur, first: curFirst, last: !closed && shorten > 0 && segLen - t0 + after(i) <= pen.half + 1e-9 });
+				out.push({ pts: cur, first: curFirst, last: !closed && shorten > 0 && segLen - segDist + after(i) <= pen.half + 1e-9 });
 				cur = null;
 			} else {
 				cur = [q];
 				// The first dash of an open line that starts within half a pen width of the line's start (its cap would reach before it) takes
 				// the line's own start cap there, at the start of its straight part.
-				curFirst = !closed && shorten > 0 && out.length === 0 && lengths.slice(0, i).reduce((sum, v) => sum + v, 0) + t0 <= pen.half + 1e-9;
+				curFirst = !closed && shorten > 0 && out.length === 0 && lengths.slice(0, i).reduce((sum, v) => sum + v, 0) + segDist <= pen.half + 1e-9;
 			}
 			on = !on;
 			idx = (idx + 1) % dash.length;
 			remaining = dash[idx];
 		}
-		remaining -= segLen - t0;
-		if (on && cur) {
+		remaining -= subLen - t0;
+		if (u1 < 1) {
+			if (on && cur) {
+				cur.push(pEnd);
+				if (cur.length > 1) {
+					out.push({ pts: cur, first: curFirst, last: false });
+				}
+				cur = null;
+			}
+			({ idx, remaining, on } = advanceDashPhase(dash, total, idx, remaining, on, (1 - u1) * segLen));
+		} else if (on && cur) {
 			cur.push(b);
 			// A degenerate Bezier in the path ends the dash that runs into it: a new one carries on from the same vertex (measured: a dash crossing the
 			// zero-length curve `AddArc` leaves beside a rounded rectangle's corner is two polygons, 4 differing pixels of the Inset sheet).
@@ -366,7 +409,6 @@ function dashFigure(pts: Pt[], closed: boolean, pen: DevicePen, splits: Readonly
 				curFirst = false;
 			}
 		}
-		segLen = 0;
 	}
 	if (on && cur && cur.length > 1) {
 		out.push({ pts: cur, first: curFirst, last: true });
@@ -397,7 +439,7 @@ function dashPiecesSingle(raw: ReadonlyArray<number>, pen: DevicePen, checkDashW
 	if (pts.length > 1 && pts[0].x === pts[pts.length - 1].x && pts[0].y === pts[pts.length - 1].y) {
 		pts.pop();
 	}
-	return dashF32(pts, true, dash, down32(down32(pen.dashOffset) - width), checkDashWork).map((d) => ({ pts: d, first: false, last: false }));
+	return dashF32(pts, true, dash, down32(down32(pen.dashOffset) - width), checkDashWork, pen.clip).map((d) => ({ pts: d, first: false, last: false }));
 }
 
 /**

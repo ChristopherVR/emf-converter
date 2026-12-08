@@ -69,7 +69,7 @@
  * @module gdi-raster-widen
  */
 
-import { dashWorkGuard } from './dash-work';
+import { advanceDashPhase, clipSegmentToBox, dashWorkGuard, transformClipBox, type ClipBox } from './dash-work';
 import { flattenBezierPath, ellipseBeziers, ellipseBeziersBox, GdiRasterPath, type GdiFigure } from './gdi-raster';
 
 /** Cap style (`PS_ENDCAP_*`). */
@@ -113,6 +113,8 @@ export interface WidenOptions {
 	 * (or per axis) for a scale without rotation and `matrix` for a rotated one.
 	 */
 	cutToLogicalUnits?: boolean;
+	/** Optional clip bounds in device FIX (1/16 pixel): dashes wholly outside are skipped in O(1) while preserving phase. */
+	clip?: ClipBox;
 	logicalScale?: number | [number, number];
 	/** The pen's unrounded device width (FIX) when it differs from `width`, which GDI rounds to whole pixels: square caps extend by half of it. */
 	capWidth?: number;
@@ -954,6 +956,7 @@ function dashPieces(
 	checkDashWork: () => void,
 	metric?: [number, number],
 	matrix?: Matrix,
+	clip?: ClipBox,
 ): DashPiece[] {
 	const out: DashPiece[] = [];
 	const dashes: number[] = [];
@@ -963,7 +966,8 @@ function dashPieces(
 		const s = Math.min(on, shorten);
 		dashes.push(on - s, off + s);
 	}
-	if (dashes.reduce((a, b) => a + b, 0) <= 0) {
+	const total = dashes.reduce((a, b) => a + b, 0);
+	if (total <= 0) {
 		return [];
 	}
 	let idx = 0;
@@ -995,11 +999,44 @@ function dashPieces(
 			}
 			continue;
 		}
+		let u0 = 0;
+		let u1 = 1;
+		if (clip) {
+			const span = clipSegmentToBox(x0, y0, x1, y1, clip);
+			if (!span) {
+				if (on && cur && cur.dirs.length > 0) {
+					out.push(cur);
+				}
+				cur = null;
+				({ idx, remaining: left, on } = advanceDashPhase(dashes, total, idx, left, on, len));
+				continue;
+			}
+			[u0, u1] = span;
+		}
+		const clipped = u0 > 0 || u1 < 1;
+		const sx = u0 > 0 ? Math.round(x0 + dir[0] * u0) : x0;
+		const sy = u0 > 0 ? Math.round(y0 + dir[1] * u0) : y0;
+		const ex = u1 < 1 ? Math.round(x0 + dir[0] * u1) : x1;
+		const ey = u1 < 1 ? Math.round(y0 + dir[1] * u1) : y1;
+		const subDir: Pt = clipped ? [ex - sx, ey - sy] : dir;
+		if (u0 > 0) {
+			if (on && cur && cur.dirs.length > 0) {
+				out.push(cur);
+			}
+			cur = null;
+			({ idx, remaining: left, on } = advanceDashPhase(dashes, total, idx, left, on, u0 * len));
+			if (on) {
+				cur = { pts: [[sx, sy]], dirs: [], draws: [], curves: [], startScale: real / len, endScale: 1 };
+			}
+		}
+		const subLen = clipped ? (u1 - u0) * len : len;
 		let t = 0;
-		while (len - t > left || (left === 0 && on)) {
+		while (subLen - t > left || (left === 0 && on && subLen > t)) {
 			checkDashWork();
 			t += left;
-			const q: Pt = [cutCoordinate(x0, dir[0], t, len), cutCoordinate(y0, dir[1], t, len)];
+			const q: Pt = clipped
+				? [cutCoordinate(sx, subDir[0], t, subLen), cutCoordinate(sy, subDir[1], t, subLen)]
+				: [cutCoordinate(x0, dir[0], t, len), cutCoordinate(y0, dir[1], t, len)];
 			if (on && cur) {
 				cur.pts.push(q);
 				cur.dirs.push(dir);
@@ -1016,8 +1053,19 @@ function dashPieces(
 			idx = (idx + 1) % dashes.length;
 			left = dashes[idx];
 		}
-		left -= len - t;
-		if (on && cur) {
+		left -= subLen - t;
+		if (u1 < 1) {
+			if (on && cur) {
+				cur.pts.push([ex, ey]);
+				cur.dirs.push(dir);
+				cur.draws.push(tangents[i]);
+				cur.curves.push(curveFlags[i]);
+				cur.endScale = real / len;
+				out.push(cur);
+				cur = null;
+			}
+			({ idx, remaining: left, on } = advanceDashPhase(dashes, total, idx, left, on, (1 - u1) * len));
+		} else if (on && cur) {
 			cur.pts.push(P[i + 1]);
 			cur.dirs.push(dir);
 			cur.draws.push(tangents[i]);
@@ -1062,7 +1110,8 @@ function widenInLogicalSpace(path: GdiRasterPath, opts: WidenOptions, m: [number
 		}
 		logical.figures.push(copy);
 	}
-	const outline = widenPath(logical, { ...opts, matrix: undefined, height: undefined });
+	const logicalClip = opts.clip ? transformClipBox(opts.clip, [d / det, -b / det, -c / det, a / det, 0, 0]) : undefined;
+	const outline = widenPath(logical, { ...opts, matrix: undefined, height: undefined, clip: logicalClip });
 	return outline.map((poly) => {
 		const out: number[] = [];
 		for (let i = 0; i + 1 < poly.length; i += 2) {
@@ -1083,6 +1132,15 @@ export function widenPath(path: GdiRasterPath, opts: WidenOptions): number[][] {
 	const out: number[][] = [];
 	const dashed = !!opts.dashes && opts.dashes.length > 0;
 	const checkDashWork = dashWorkGuard();
+	const dashMargin = Math.max(64, (Math.max(opts.width, opts.height ?? opts.width) / 2) * Math.max(2, opts.miterLimit) + 64);
+	const dashClip = opts.clip
+		? {
+				minX: opts.clip.minX - dashMargin,
+				minY: opts.clip.minY - dashMargin,
+				maxX: opts.clip.maxX + dashMargin,
+				maxY: opts.clip.maxY + dashMargin,
+			}
+		: undefined;
 	for (const fig of path.figures) {
 		const outliner = new Outliner(opts, out);
 		// Distinct points, and per remaining segment the curve tangent GDI
@@ -1118,7 +1176,7 @@ export function widenPath(path: GdiRasterPath, opts: WidenOptions): number[][] {
 			const shorten = opts.cap === 'flat' || opts.shortenDashes === false ? 0 : opts.dashMetric ? opts.width / opts.dashMetric[0] : opts.width;
 			const runTangents = closed ? [...dirs, undefined] : dirs;
 			const runCurves = closed ? [...curves, !!fig.roundWiden] : curves;
-			for (const piece of dashPieces(run, runTangents, runCurves, opts.dashes as number[], shorten, !!opts.wholePixelDashVectors, checkDashWork, opts.dashMetric, opts.deviceNib ? opts.matrix : undefined)) {
+			for (const piece of dashPieces(run, runTangents, runCurves, opts.dashes as number[], shorten, !!opts.wholePixelDashVectors, checkDashWork, opts.dashMetric, opts.deviceNib ? opts.matrix : undefined, dashClip)) {
 				// Every piece segment keeps its path direction, zero-length ones included: native WidenPath joins them, so a dash that
 				// starts or ends on a flattened vertex follows the segment it was cut from.
 				const pts: Pt[] = piece.pts;

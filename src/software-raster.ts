@@ -790,13 +790,14 @@ export class SoftwareRasterContext {
 		if (!shader) {
 			return;
 		}
+		const clip = { minX: 0, minY: 0, maxX: this.canvas.width, maxY: this.canvas.height };
 		const hair = hairlineCoverage(this.state.transform, this.state.lineWidth);
 		if (hair === null) {
-			const rings = strokeToRings(flat, this.state.transform, this.strokeParams(), FLATTEN_TOLERANCE);
+			const rings = strokeToRings(flat, this.state.transform, this.strokeParams(), FLATTEN_TOLERANCE, clip);
 			this.paintRings(rings, 'nonzero', shader);
 			return;
 		}
-		const lines = strokeCenterlines(flattenPath(segs, FLATTEN_TOLERANCE, hairlineCubicSegments), this.state.transform, this.strokeParams());
+		const lines = strokeCenterlines(flattenPath(segs, FLATTEN_TOLERANCE, hairlineCubicSegments), this.state.transform, this.strokeParams(), clip);
 		// Skia pushes the ends of an open hairline out for square and round caps.
 		const outset = this.state.lineCap === 'square' ? 0.5 : this.state.lineCap === 'round' ? Math.PI / 8 : 0;
 		const { width, height } = this.canvas;
@@ -1053,7 +1054,12 @@ export class SoftwareRasterContext {
 	}
 
 	isPointInStroke(x: number, y: number): boolean {
-		const rings = strokeToRings(this.flattened(), this.state.transform, this.strokeParams(), FLATTEN_TOLERANCE);
+		const rings = strokeToRings(this.flattened(), this.state.transform, this.strokeParams(), FLATTEN_TOLERANCE, {
+			minX: x - 2,
+			minY: y - 2,
+			maxX: x + 2,
+			maxY: y + 2,
+		});
 		return pointInPolylines(
 			rings.map((pts) => ({ pts, smooth: [], closed: true })),
 			x,
