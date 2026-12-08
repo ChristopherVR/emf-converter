@@ -4,6 +4,17 @@ All notable changes to this project are documented here.
 This file is generated from [Conventional Commits](https://www.conventionalcommits.org)
 by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [5.0.14](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.14) - 2026-12-08
+
+### Bug Fixes
+
+- **dash:** Clip dashed segments to viewport before expansion ([bef2960](https://github.com/ChristopherVR/emf-converter/commit/bef29604de4f458d6d9a661871302f98e6b705c6))
+
+### Build & CI
+
+- Report ClamAV scan failure and coverage reasons ([c33f885](https://github.com/ChristopherVR/emf-converter/commit/c33f885baafe3a72a4787943d11f65ebf78724ab))
+- Distinguish ClamAV coverage advisories from encryption ([6da195d](https://github.com/ChristopherVR/emf-converter/commit/6da195d5afa13127eb1b8d3058154943e0bc2cc6))
+
 ## [5.0.13](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.13) - 2026-12-08
 
 ### Bug Fixes
