@@ -4,11 +4,17 @@ All notable changes to this project are documented here.
 This file is generated from [Conventional Commits](https://www.conventionalcommits.org)
 by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [5.0.13](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.13) - 2026-12-08
+
+### Bug Fixes
+
+- Preserve visible dashed strokes when clipping off-screen geometry ([aaba38f](https://github.com/ChristopherVR/emf-converter/commit/aaba38f07adb890e21bee74f1ba8c28c76fefe7a))
+
 ## [5.0.12](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.12) - 2026-12-08
 
 ### Build & CI
 
-- **repo:** Report suspicious shell commands in GitHub comments ([a19b8f8](https://github.com/ChristopherVR/emf-converter/commit/a19b8f8d51cbad7691d16065a4dbd9874f28d824))
+- **repo:** Report suspicious shell commands in GitHub comments ([a34ea23](https://github.com/ChristopherVR/emf-converter/commit/a34ea23c7a1100acd993e0b740ef7f24f02985ad))
 
 ## [5.0.11](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.11) - 2026-12-07
 
