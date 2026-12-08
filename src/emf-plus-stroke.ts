@@ -55,6 +55,8 @@ import {
 	type FixFigure,
 } from './emf-plus-raster';
 import { applyPlusWorldTransform, brushPaint, plusPageToDeviceMatrix, plusWorldMatrix } from './emf-plus-state-handlers';
+import { DashExpansionLimit } from './dash-work';
+import { clipStraightDash } from './emf-plus-viewport-dash';
 import { customCapGeometry } from './emf-plus-custom-cap';
 import { nominalLineCoverage, recordNominalFigures, type NominalFigure } from './emf-plus-nominal-line';
 import { widenFigures, type DevicePen } from './emf-plus-widen';
@@ -464,7 +466,20 @@ function strokeGdiplus(
 	} else if (width <= NOMINAL_PEN_MAX && !devicePen.dash && !(((pen.startCap ?? 0) | (pen.endCap ?? 0) | (pen.dashCap ?? 0)) & 0xf0)) {
 		return strokeNominal(rCtx, pen, sampler, buildPath, device, size, antialias, closedFigure);
 	} else {
-		({ fix, groups, insetFigures, open } = widenedPen(figures, devicePen, toFix));
+		try {
+			({ fix, groups, insetFigures, open } = widenedPen(figures, devicePen, toFix));
+		} catch (error) {
+			// Retry once in device space when only the invisible part of a straight
+			// dashed line might have exhausted the expansion limit. Other failures,
+			// transformed nibs and more involved outlines retain their original limits.
+			if (!(error instanceof DashExpansionLimit) || nib || figures.length !== 1) {
+				throw error;
+			}
+			const clipped = clipStraightDash(figures[0], devicePen, size);
+			if (!clipped) throw error;
+			if (!clipped.figure) return true;
+			({ fix, groups, insetFigures, open } = widenedPen([clipped.figure], clipped.pen, toFix));
+		}
 	}
 	const box = figuresBox(fix, size);
 	if (!box) {
