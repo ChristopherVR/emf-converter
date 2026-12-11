@@ -4,6 +4,13 @@ All notable changes to this project are documented here.
 This file is generated from [Conventional Commits](https://www.conventionalcommits.org)
 by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [5.0.15](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.15) - 2026-12-11
+
+### Build & CI
+
+- **deps:** Bump actions/checkout (#41) ([e563d55](https://github.com/ChristopherVR/emf-converter/commit/e563d55ab4364f8c3bcedfce307ff9c60199b82d))
+- **deps-dev:** Bump vue-tsc (#42) ([774472b](https://github.com/ChristopherVR/emf-converter/commit/774472bc87c3d6b2f5c27c1deef61dd9d8f27a59))
+
 ## [5.0.14](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.14) - 2026-12-08
 
 ### Bug Fixes
