@@ -25,10 +25,12 @@ function shimNodeOnlyImports(): Plugin {
 
 export default defineConfig({
 	title: 'emf-converter',
-	description: 'Convert EMF and WMF metafiles to PNG, JPEG or SVG in the browser and Node.js.',
+	description: 'Convert EMF and WMF metafiles to SVG, PNG, JPEG, WebP or PDF in the browser and Node.js.',
+	head: [['link', { rel: 'icon', href: '/emf-converter/flight.svg' }]],
 	base: '/emf-converter/',
 	cleanUrls: true,
 	themeConfig: {
+		logo: '/flight.svg',
 		nav: [
 			{ text: 'Guide', link: '/getting-started' },
 			{ text: 'API', link: '/api' },
