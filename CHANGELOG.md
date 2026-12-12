@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 This file is generated from [Conventional Commits](https://www.conventionalcommits.org)
 by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [5.0.16](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.16) - 2026-12-12
+
+### Documentation
+
+- Redesign the GitHub Pages site with an animated converter demo ([0767155](https://github.com/ChristopherVR/emf-converter/commit/0767155ecb164a7b4b5debe7cfb2cfbad8dc1c99))
+
 ## [5.0.15](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.15) - 2026-12-11
 
 ### Build & CI
