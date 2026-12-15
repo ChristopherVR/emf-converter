@@ -222,6 +222,14 @@ export async function decodeCompressedBytesToRgba(
 			decoded.close();
 			return null;
 		}
+		if ('data' in decoded.drawable && decoded.drawable.data instanceof Uint8ClampedArray) {
+			// Bundled decoders already return straight RGBA pixels: read them directly
+			// instead of round-tripping through a temp canvas, which would fail if
+			// `@napi-rs/canvas` finished loading concurrently mid-decode.
+			const rgba = new Uint8ClampedArray(decoded.drawable.data);
+			decoded.close();
+			return { width, height, rgba };
+		}
 		const temp = createTempCanvas(width, height);
 		if (!temp) {
 			decoded.close();

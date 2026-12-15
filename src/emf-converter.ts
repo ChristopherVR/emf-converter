@@ -252,9 +252,10 @@ export interface SvgConvertOptions extends EmfConvertOptions {
 	 * every pixel whose result does not depend on the glyphs stays exact and
 	 * the rest is handed to the SVG renderer as a blend-mode layer (exact for
 	 * inversion and for masks whose channels are all 0 or 255). With `false`,
-	 * no mirror is kept and those operations fall back to SVG blend modes
-	 * (`mix-blend-mode`), which are exact for the common mask ROPs on
-	 * black/white masks and approximate otherwise. Default `true`.
+	 * no mirror is kept (and `@napi-rs/canvas` is not loaded in Node.js) and
+	 * those operations fall back to SVG blend modes (`mix-blend-mode`), which
+	 * are exact for the common mask ROPs on black/white masks and approximate
+	 * otherwise. Default `true`.
 	 */
 	exactRasterOps?: boolean;
 	/**
@@ -312,6 +313,7 @@ async function replayMetafile(
 	buffer: ArrayBuffer,
 	options: EmfConvertOptions | undefined,
 	createSurface: SurfaceFactory,
+	prepareBackend?: () => Promise<unknown>,
 ): Promise<{ surface: Surface; deferredImages: DeferredImageDraw[] } | null> {
 	emfLog(`replayMetafile: input buffer ${buffer.byteLength} bytes`);
 	if (DEBUG_EMF && buffer.byteLength >= 16) {
@@ -358,6 +360,13 @@ async function replayMetafile(
 	if (emfHeader) {
 		emfLog('replayMetafile: detected EMF (valid EMR_HEADER)');
 		try {
+			const renderBounds = getRenderableEmfBounds(emfHeader);
+			if (!renderBounds) {
+				emfLog('replayMetafile: getRenderableEmfBounds returned null');
+				return null;
+			}
+			await prepareBackend?.();
+			budget?.check();
 			// Decode any compressed EMF+ TextureFill brush images up front: the
 			// replay pass is synchronous end-to-end and cannot perform the async
 			// image decode a compressed brush needs mid-fill (unlike DrawImage,
@@ -367,11 +376,6 @@ async function replayMetafile(
 			// under the clip active at that record (emf-plus-draw-image.ts).
 			const imageCache = await preDecodeEmfPlusImages(view, 0, { maxRecords: opts.maxRecords, budget });
 			budget?.check();
-			const renderBounds = getRenderableEmfBounds(emfHeader);
-			if (!renderBounds) {
-				emfLog('replayMetafile: getRenderableEmfBounds returned null');
-				return null;
-			}
 			const surface = createSurface(
 				renderBounds.right - renderBounds.left,
 				renderBounds.bottom - renderBounds.top,
@@ -422,6 +426,8 @@ async function replayMetafile(
 			emfLog('replayMetafile: invalid WMF dimensions');
 			return null;
 		}
+		await prepareBackend?.();
+		budget?.check();
 		await prepareWmfReplayData(view, header.headerSize, { maxRecords: opts.maxRecords, budget });
 		// The picture's size on the configured reference device (wmf-mapping.ts).
 		const playback = wmfPlayback(view, header, opts.wmfReferenceDpi);
@@ -865,9 +871,6 @@ async function renderRaster(
 	caller: string,
 ): Promise<{ canvas: AnyCanvas; ctx: CanvasContext } | null> {
 	const budget = budgetFor(options as InternalOptions);
-	// Resolve (and cache) the optional Node.js canvas backend once, up front,
-	// before any synchronous replay work begins.
-	await ensureNodeCanvasModule();
 	if (recursionDepth > MAX_METAFILE_RECURSION) {
 		emfWarn(`${caller}: recursion depth ${recursionDepth} exceeds limit ${MAX_METAFILE_RECURSION}`);
 		return null;
@@ -876,21 +879,28 @@ async function renderRaster(
 	const opts: EmfConvertOptions = { ...options, gdiAntialias: options?.gdiAntialias ?? false };
 	budget?.check();
 	let canvas: AnyCanvas | null = null;
-	const result = await replayMetafile(buffer, opts, (w, h) => {
-		const setup = createCanvas(
-			w,
-			h,
-			opts.maxWidth,
-			opts.maxHeight,
-			opts.dpiScale ?? DEFAULT_DPI_SCALE,
-			opts.maxCanvasDimension,
-		);
-		if (!setup) {
-			return null;
-		}
-		canvas = setup.canvas;
-		return { ctx: setup.ctx, width: setup.canvas.width, height: setup.canvas.height };
-	});
+	const result = await replayMetafile(
+		buffer,
+		opts,
+		(w, h) => {
+			const setup = createCanvas(
+				w,
+				h,
+				opts.maxWidth,
+				opts.maxHeight,
+				opts.dpiScale ?? DEFAULT_DPI_SCALE,
+				opts.maxCanvasDimension,
+			);
+			if (!setup) {
+				return null;
+			}
+			canvas = setup.canvas;
+			return { ctx: setup.ctx, width: setup.canvas.width, height: setup.canvas.height };
+		},
+		// Resolve (and cache) the optional Node.js canvas backend once the header
+		// is validated, before any synchronous replay work begins.
+		ensureNodeCanvasModule,
+	);
 	if (!result || !canvas) {
 		return null;
 	}
@@ -926,6 +936,13 @@ let svgDocumentCounter = 0;
 export { sniffImageMime };
 
 
+/** Returns the straight RGBA buffer when a decoded drawable already holds raw pixels. */
+function decodedDrawableRgba(drawable: Drawable): Uint8ClampedArray | null {
+	return typeof drawable === 'object' && drawable !== null && 'data' in drawable && drawable.data instanceof Uint8ClampedArray
+		? drawable.data
+		: null;
+}
+
 /**
  * Decodes image bytes to straight RGBA using the bundled image decoders,
  * anything else through the canvas backend when one exists.
@@ -940,6 +957,10 @@ async function decodeToRgba(bytes: ArrayBuffer): Promise<{ data: Uint8ClampedArr
 		return null;
 	}
 	try {
+		const direct = decodedDrawableRgba(decoded.drawable);
+		if (direct) {
+			return { data: direct, width: decoded.width, height: decoded.height };
+		}
 		const temp = createTempCanvas(decoded.width, decoded.height);
 		if (!temp) {
 			return null;
@@ -1024,18 +1045,31 @@ async function processDeferredImagesSvg(
 					if (!payload) {
 						const decoded = await decodeDeferredImageBytes(bytes);
 						if (decoded) {
-							const temp = createCanvas(decoded.width, decoded.height, undefined, undefined, 1);
-							if (temp) {
-								canvasDrawImage(temp.ctx, decoded.drawable, 0, 0, decoded.width, decoded.height);
-								const px = temp.ctx.getImageData(0, 0, decoded.width, decoded.height);
-								payload = {
-									kind: 'rgba',
-									data: px.data as Uint8ClampedArray,
-									width: decoded.width,
-									height: decoded.height,
-								};
+							try {
+								const direct = decodedDrawableRgba(decoded.drawable);
+								if (direct) {
+									payload = {
+										kind: 'rgba',
+										data: direct,
+										width: decoded.width,
+										height: decoded.height,
+									};
+								} else {
+									const temp = createCanvas(decoded.width, decoded.height, undefined, undefined, 1);
+									if (temp) {
+										canvasDrawImage(temp.ctx, decoded.drawable, 0, 0, decoded.width, decoded.height);
+										const px = temp.ctx.getImageData(0, 0, decoded.width, decoded.height);
+										payload = {
+											kind: 'rgba',
+											data: px.data as Uint8ClampedArray,
+											width: decoded.width,
+											height: decoded.height,
+										};
+									}
+								}
+							} finally {
+								decoded.close();
 							}
-							decoded.close();
 						}
 					}
 				}
@@ -1106,7 +1140,6 @@ export async function replayToSvgContext(
 ): Promise<SvgContext | null> {
 	const budget = budgetFor(options as InternalOptions);
 	budget?.check();
-	await ensureNodeCanvasModule();
 	if (recursionDepth > MAX_METAFILE_RECURSION) {
 		return null;
 	}
@@ -1122,15 +1155,20 @@ export async function replayToSvgContext(
 	let svg: SvgContext | null = null;
 	try {
 		const { SvgContext } = await import('./svg-context');
-		const result = await replayMetafile(buffer, opts, (lw, lh) => {
-			const size = computeSurfaceSize(lw, lh, opts.maxWidth, opts.maxHeight, dpiScale, opts.maxCanvasDimension);
-			const shadow =
-				opts.exactRasterOps === false
-					? null
-					: (createCanvas(lw, lh, opts.maxWidth, opts.maxHeight, dpiScale, opts.maxCanvasDimension)?.ctx ?? null);
-			svg = new SvgContext(size.w, size.h, { shadow, idPrefix, imageResampling: opts.imageResampling });
-			return { ctx: svg as unknown as CanvasContext, width: size.w, height: size.h };
-		});
+		const result = await replayMetafile(
+			buffer,
+			opts,
+			(lw, lh) => {
+				const size = computeSurfaceSize(lw, lh, opts.maxWidth, opts.maxHeight, dpiScale, opts.maxCanvasDimension);
+				const shadow =
+					opts.exactRasterOps === false
+						? null
+						: (createCanvas(lw, lh, opts.maxWidth, opts.maxHeight, dpiScale, opts.maxCanvasDimension)?.ctx ?? null);
+				svg = new SvgContext(size.w, size.h, { shadow, idPrefix, imageResampling: opts.imageResampling });
+				return { ctx: svg as unknown as CanvasContext, width: size.w, height: size.h };
+			},
+			opts.exactRasterOps === false ? undefined : ensureNodeCanvasModule,
+		);
 		if (!result || !svg) {
 			return null;
 		}
