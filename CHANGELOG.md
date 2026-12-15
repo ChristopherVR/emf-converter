@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 This file is generated from [Conventional Commits](https://www.conventionalcommits.org)
 by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [5.0.17](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.17) - 2026-12-15
+
+### Bug Fixes
+
+- Skip loading @napi-rs/canvas for pure-SVG conversion and invalid inputs (#43) ([799eda6](https://github.com/ChristopherVR/emf-converter/commit/799eda68d668b28a82779805820c96d31479e3a7))
+
 ## [5.0.16](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.16) - 2026-12-12
 
 ### Documentation
