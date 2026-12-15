@@ -50,6 +50,7 @@ type NodeCanvasModule = typeof import('@napi-rs/canvas');
  * "not yet attempted"; `null` means "attempted (or skipped) and unavailable".
  */
 let nodeCanvasModule: NodeCanvasModule | null | undefined;
+let nodeCanvasPromise: Promise<NodeCanvasModule | null> | undefined;
 
 /**
  * Attempts to dynamically import `@napi-rs/canvas`, caching the outcome
@@ -75,17 +76,24 @@ export async function ensureNodeCanvasModule(): Promise<NodeCanvasModule | null>
 		nodeCanvasModule = null;
 		return nodeCanvasModule;
 	}
-	try {
-		nodeCanvasModule = await loadNodeCanvasModule();
-	} catch {
-		emfWarn(
-			'createCanvas: no OffscreenCanvas/document and @napi-rs/canvas is not installed. ' +
-				'Using the built-in software rasteriser instead, which cannot draw text: PNG output of a metafile with text needs ' +
-					'the package (`npm install @napi-rs/canvas`); SVG output does not.',
-		);
-		nodeCanvasModule = null;
-	}
-	return nodeCanvasModule;
+	nodeCanvasPromise ??= loadNodeCanvasModule()
+		.then((mod) => {
+			nodeCanvasModule = mod;
+			return mod;
+		})
+		.catch(() => {
+			emfWarn(
+				'createCanvas: no OffscreenCanvas/document and @napi-rs/canvas is not installed. ' +
+					'Using the built-in software rasteriser instead, which cannot draw text: PNG output of a metafile with text needs ' +
+						'the package (`npm install @napi-rs/canvas`); SVG output does not.',
+			);
+			nodeCanvasModule = null;
+			return null;
+		})
+		.finally(() => {
+			nodeCanvasPromise = undefined;
+		});
+	return nodeCanvasPromise;
 }
 
 /** True once {@link ensureNodeCanvasModule} has resolved to a usable module. */

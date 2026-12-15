@@ -37,6 +37,7 @@ import {
 	canvasPutImageData,
 	createTempCanvas,
 	rop2Paint,
+	usingSoftwareCanvas,
 	type Drawable,
 	type Rop2ColorTransform,
 } from './emf-canvas-helpers';
@@ -255,6 +256,7 @@ const SCRATCH_CACHE_TOTAL_PIXELS = 2 * 1024 * 1024;
  * size class instead of one that grows to the largest box ever seen.
  */
 const scratchCache = new Map<number, Scratch>();
+let scratchCacheSoftware: boolean | undefined;
 
 /** The power-of-two size class (at least 16) holding `n` pixels along an axis. */
 function scratchSide(n: number): number {
@@ -272,6 +274,14 @@ function scratchSide(n: number): number {
  * one.
  */
 export function acquireScratch(w: number, h: number): Scratch | null {
+	const software = usingSoftwareCanvas();
+	if (scratchCacheSoftware !== software) {
+		// Drop cached scratches from the previous backend (e.g. SoftwareRasterCanvas
+		// cached before `@napi-rs/canvas` was lazily loaded, or under `setSoftwareCanvasOnly`),
+		// since a native canvas context rejects a software canvas in `drawImage`.
+		scratchCache.clear();
+		scratchCacheSoftware = software;
+	}
 	const sw = scratchSide(w);
 	const sh = scratchSide(h);
 	const cacheable = sw * sh <= SCRATCH_CACHE_MAX_PIXELS;
