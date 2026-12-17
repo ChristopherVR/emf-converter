@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 This file is generated from [Conventional Commits](https://www.conventionalcommits.org)
 by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [5.0.18](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.18) - 2026-12-17
+
+### Build & CI
+
+- **deps-dev:** Bump @types/node (#44) ([f4996f3](https://github.com/ChristopherVR/emf-converter/commit/f4996f33c0327b6aad87b57534d065da9e6f493a))
+
 ## [5.0.17](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.17) - 2026-12-15
 
 ### Bug Fixes
