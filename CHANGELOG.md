@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 This file is generated from [Conventional Commits](https://www.conventionalcommits.org)
 by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [5.0.19](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.19) - 2026-12-20
+
+### Build & CI
+
+- Scan expanded GDI fixtures within bounded ClamAV limits ([66b1b09](https://github.com/ChristopherVR/emf-converter/commit/66b1b09b9b2b8ff24b08dff6280ddac91b719c36))
+
 ## [5.0.18](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.18) - 2026-12-17
 
 ### Build & CI
