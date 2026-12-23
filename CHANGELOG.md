@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 This file is generated from [Conventional Commits](https://www.conventionalcommits.org)
 by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [5.0.20](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.20) - 2026-12-23
+
+### Bug Fixes
+
+- Leave loading out of a conversion's timeoutMs ([11020e8](https://github.com/ChristopherVR/emf-converter/commit/11020e8506cb56bc55b5130b76ff929913b4c5b8))
+
 ## [5.0.19](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.19) - 2026-12-20
 
 ### Build & CI
