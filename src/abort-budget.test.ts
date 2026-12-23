@@ -4,6 +4,7 @@
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 
+import { Budget } from './abort-budget';
 import { convertMetafile, convertMetafileToImageData } from './emf-converter';
 import { convertMetafileToPdf } from './pdf-convert';
 import { ensureNodeCanvasModule } from './emf-canvas-helpers';
@@ -101,6 +102,21 @@ describe('signal / timeoutMs', () => {
 		const { reason, ms } = await rejection(convertMetafile(SLOW, slow(format, { signal: AbortSignal.timeout(80) })));
 		expect((reason as DOMException).name).toBe('TimeoutError');
 		expect(ms).toBeLessThan(1500);
+	});
+
+	it('stops the clock of timeoutMs, not the signal, while the converter loads', async () => {
+		const load = () => new Promise<string>((resolve) => setTimeout(() => resolve('loaded'), 80));
+		const budget = new Budget({ timeoutMs: 40 });
+		expect(await budget.untimed(load)).toBe('loaded');
+		expect(() => budget.check()).not.toThrow();
+		await expect(budget.untimed(() => load().then(() => Promise.reject(new Error('no module'))))).rejects.toThrow('no module');
+		expect(() => budget.check()).not.toThrow();
+		await load();
+		expect(() => budget.check()).toThrow(expect.objectContaining({ name: 'TimeoutError' }));
+
+		const signalled = new Budget({ signal: AbortSignal.timeout(20) });
+		await signalled.untimed(load);
+		expect(() => signalled.check()).toThrow(expect.objectContaining({ name: 'TimeoutError' }));
 	});
 
 	it('pdf and webp share the same budget', async () => {

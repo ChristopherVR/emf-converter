@@ -237,6 +237,8 @@ const quick = await convertMetafileToDataUrl(buffer, { timeoutMs: 5000 });
 
 When the signal aborts, the promise rejects with `signal.reason` (an `AbortError` when there is none). A `null` result still means the buffer is not a valid metafile. Conversion checks the signal at every record, so it stops within about one record's work. One very large record, such as a single giant blit, can overrun the limit. With a `signal`, conversion yields to the event loop about every 16 ms.
 
+`timeoutMs` limits the work on the file. The time a first conversion spends loading the canvas backend and the converter's own modules does not count towards it. To limit that as well, pass `signal: AbortSignal.timeout(ms)`.
+
 ### Browser bundle size
 
 The full browser build loads embedded image decoders, the exact text engine, and Windows color data when a conversion needs them. A production Vite app that imports only `convertMetafileToDataUrl` loads about 179 kB gzip through its first ordinary PNG conversion. Files that need additional decoders or color tables load extra chunks.

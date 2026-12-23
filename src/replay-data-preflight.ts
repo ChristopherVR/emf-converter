@@ -1,4 +1,4 @@
-import { checkBudget, runSliced, yieldDue, type Budget } from './abort-budget';
+import { checkBudget, runSliced, untimed, yieldDue, type Budget } from './abort-budget';
 import {
 	EMFPLUS_SERIALIZABLEOBJECT,
 	EMR_EXTCREATEFONTINDIRECTW,
@@ -54,7 +54,7 @@ export function observeEmfReplayData(view: DataView, options: ReplayDataOptions 
 export async function prepareEmfReplayData(needs: ReadonlySet<ReplayDataKind> | null, options: ReplayDataOptions | undefined): Promise<void> {
 	if (!lazyReplayData) return;
 	options?.budget?.check();
-	if (needs?.size !== 0) await loadReplayData(needs ?? REPLAY_DATA_KINDS).finally(() => options?.budget?.check());
+	if (needs?.size !== 0) await untimed(options?.budget, () => loadReplayData(needs ?? REPLAY_DATA_KINDS)).finally(() => options?.budget?.check());
 }
 
 function* needsWmfJohab(view: DataView, start: number, maxRecords: number): Generator<void, boolean> {
@@ -77,6 +77,6 @@ export async function prepareWmfReplayData(view: DataView, start: number, option
 	if (!lazyReplayData) return;
 	const budget = options.budget ?? null;
 	if (await runSliced(budget, needsWmfJohab(view, start, options.maxRecords ?? MAX_RECORDS_DEFAULT))) {
-		await loadReplayData(['johab']).finally(() => budget?.check());
+		await untimed(budget, () => loadReplayData(['johab'])).finally(() => budget?.check());
 	}
 }

@@ -34,7 +34,7 @@ export interface BudgetOptions {
 /** One conversion's limits; shared by the nested conversions it starts. */
 export class Budget {
 	readonly signal: AbortSignal | undefined;
-	private readonly deadline: number;
+	private deadline: number;
 	private readonly timeoutMs: number | undefined;
 	/** True when the record loops should yield to the event loop. */
 	readonly yields: boolean;
@@ -68,6 +68,20 @@ export class Budget {
 	throwIfTripped(): void {
 		if (this.reason) {
 			throw this.reason.value;
+		}
+	}
+
+	/**
+	 * Runs `load` with the clock stopped. The canvas backend and the modules a
+	 * conversion imports load once per process, and on a busy machine that alone
+	 * can outlast a limit meant for the file.
+	 */
+	async untimed<T>(load: () => Promise<T>): Promise<T> {
+		const start = performance.now();
+		try {
+			return await load();
+		} finally {
+			this.deadline += performance.now() - start;
 		}
 	}
 
@@ -106,6 +120,11 @@ export function budgetFor(options: (BudgetOptions & { [BUDGET]?: Budget }) | und
 		return null;
 	}
 	return new Budget(options);
+}
+
+/** Awaits a one-time load that must not use up the conversion's `timeoutMs`. */
+export function untimed<T>(budget: Budget | null | undefined, load: () => Promise<T>): Promise<T> {
+	return budget ? budget.untimed(load) : load();
 }
 
 let active: Budget | null = null;

@@ -46,7 +46,7 @@ import { preDecodeEmfPlusImages } from './emf-plus-image-predecode';
 import { preDecodeEmfPlusTextures } from './emf-plus-texture-predecode';
 import { replayEmfRecordsSteps } from './emf-record-replay';
 import { prepareWmfReplayData } from './replay-data-preflight';
-import { BUDGET, Budget, budgetFor, runSliced, runSync } from './abort-budget';
+import { BUDGET, Budget, budgetFor, runSliced, runSync, untimed } from './abort-budget';
 import type { AnyCanvas, CanvasContext, DeferredImageDraw, DeferredImageResample } from './emf-types';
 import { SoftwareRasterCanvas } from './software-raster';
 import type { ImagePayload, SvgContext } from './svg-context';
@@ -175,7 +175,9 @@ export interface EmfConvertOptions {
 	 */
 	signal?: AbortSignal;
 	/**
-	 * Wall-clock budget in milliseconds, counted from the call. When it runs
+	 * Wall-clock budget in milliseconds, counted from the call. The time a
+	 * first conversion spends loading the canvas backend and the converter's
+	 * own modules does not count towards it. When it runs
 	 * out the promise rejects with a `DOMException` named `TimeoutError`, as
 	 * `AbortSignal.timeout()` does. Checked at every record, so the overrun is
 	 * at most one record's work (plus an encode, which is checked before it
@@ -365,7 +367,7 @@ async function replayMetafile(
 				emfLog('replayMetafile: getRenderableEmfBounds returned null');
 				return null;
 			}
-			await prepareBackend?.();
+			if (prepareBackend) await untimed(budget, prepareBackend);
 			budget?.check();
 			// Decode any compressed EMF+ TextureFill brush images up front: the
 			// replay pass is synchronous end-to-end and cannot perform the async
@@ -400,7 +402,7 @@ async function replayMetafile(
 					textureCache,
 					imageCache,
 					gdiAntialias: opts.gdiAntialias,
-					fonts: await fontCollection(opts),
+					fonts: await fontCollection(opts, budget),
 				},
 			));
 			// Clears any clipping regions record handlers installed.
@@ -426,7 +428,7 @@ async function replayMetafile(
 			emfLog('replayMetafile: invalid WMF dimensions');
 			return null;
 		}
-		await prepareBackend?.();
+		if (prepareBackend) await untimed(budget, prepareBackend);
 		budget?.check();
 		await prepareWmfReplayData(view, header.headerSize, { maxRecords: opts.maxRecords, budget });
 		// The picture's size on the configured reference device (wmf-mapping.ts).
@@ -443,7 +445,7 @@ async function replayMetafile(
 			maxRecords: opts.maxRecords,
 			fontFamilyMap: opts.fontFamilyMap,
 			gdiAntialias: opts.gdiAntialias,
-			fonts: await fontCollection(opts),
+			fonts: await fontCollection(opts, budget),
 		}));
 		surface.ctx.restore();
 		return { surface, deferredImages: [] };
@@ -456,11 +458,11 @@ async function replayMetafile(
 }
 
 /** The parsed `fonts` option (cached per array), or undefined without one. */
-async function fontCollection(opts: EmfConvertOptions): Promise<GdiFontCollection | undefined> {
+async function fontCollection(opts: EmfConvertOptions, budget: Budget | null): Promise<GdiFontCollection | undefined> {
 	if (!opts.fonts || opts.fonts.length === 0) {
 		return undefined;
 	}
-	const { GdiFontCollection } = await import('./gdi-font-engine');
+	const { GdiFontCollection } = await untimed(budget, () => import('./gdi-font-engine'));
 	const collection = GdiFontCollection.for(opts.fonts, opts.fontSmoothing ?? 'cleartype');
 	return collection.size > 0 ? collection : undefined;
 }
@@ -707,14 +709,14 @@ async function encodeRaster(
 
 function convertPng(input: MetafileInput, options?: EmfConvertOptions, depth = 0): Promise<ConvertedImage | null> {
 	return encodeRaster(input, options, depth, 'png', async ({ data, width, height }, budget) => {
-		const { encodePng } = await import('./png-encoder');
+		const { encodePng } = await untimed(budget, () => import('./png-encoder'));
 		return runSync(budget, () => encodePng(data, width, height));
 	});
 }
 
 function convertJpeg(input: MetafileInput, options?: JpegConvertOptions, depth = 0): Promise<ConvertedImage | null> {
 	return encodeRaster(input, options, depth, 'jpeg', async ({ data, width, height }, budget) => {
-		const { encodeJpeg } = await import('./jpeg-encoder');
+		const { encodeJpeg } = await untimed(budget, () => import('./jpeg-encoder'));
 		return runSync(budget, () => encodeJpeg(data, width, height, {
 			quality: options?.quality,
 			background: parseBackground(options?.background),
@@ -725,7 +727,7 @@ function convertJpeg(input: MetafileInput, options?: JpegConvertOptions, depth =
 
 function convertWebp(input: MetafileInput, options?: WebpConvertOptions, depth = 0): Promise<ConvertedImage | null> {
 	return encodeRaster(input, options, depth, 'webp', async ({ data, width, height }, budget) => {
-		const { encodeWebp } = await import('./webp-encoder');
+		const { encodeWebp } = await untimed(budget, () => import('./webp-encoder'));
 		return runSync(budget, () => encodeWebp(data, width, height, {
 			lossy: options?.lossless === false,
 			quality: options?.quality,
@@ -1154,7 +1156,7 @@ export async function replayToSvgContext(
 	const idPrefix = opts.idPrefix ?? `emf${documentNumber}-`;
 	let svg: SvgContext | null = null;
 	try {
-		const { SvgContext } = await import('./svg-context');
+		const { SvgContext } = await untimed(budget, () => import('./svg-context'));
 		const result = await replayMetafile(
 			buffer,
 			opts,
