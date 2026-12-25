@@ -1300,7 +1300,8 @@ export class SvgContext {
 		return { width: estimateTextWidth(text, size) } as TextMetrics;
 	}
 
-	fillText(text: string, x: number, y: number, maxWidth?: number): void {
+	/** `width` stretches or condenses the text, letters and all, by the measure of whatever font the viewer has. */
+	fillText(text: string, x: number, y: number, maxWidth?: number, width?: number): void {
 		this.shadow?.fillText(text, x, y, maxWidth as number);
 		if (!text || ![x, y].every(Number.isFinite)) {
 			return;
@@ -1341,12 +1342,12 @@ export class SvgContext {
 		if (paint.opacity < 1) {
 			attrs['fill-opacity'] = fmt(paint.opacity);
 		}
-		if (maxWidth !== undefined && Number.isFinite(maxWidth) && maxWidth > 0) {
-			const w = this.measureText(text).width;
-			if (w > maxWidth) {
-				attrs.textLength = fmt(maxWidth);
-				attrs.lengthAdjust = 'spacingAndGlyphs';
-			}
+		if (width === undefined && maxWidth! > 0 && Number.isFinite(maxWidth) && this.measureText(text).width > maxWidth!) {
+			width = maxWidth;
+		}
+		if (width !== undefined) {
+			attrs.textLength = fmt(width);
+			attrs.lengthAdjust = 'spacingAndGlyphs';
 		}
 		if (/^\s|\s$|\s\s/.test(text)) {
 			attrs['xml:space'] = 'preserve';
