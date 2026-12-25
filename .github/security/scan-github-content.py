@@ -1,11 +1,17 @@
-"""Report possible social-engineering content without visiting links or executing text."""
+"""Find malware lures in GitHub text without visiting links or executing anything.
+
+Every match is reported. With MALWARE_ACTION=remove, a near-certain match from
+someone without a role in the repository is also removed.
+"""
+import html
 import http.client
 import json
 import os
 import re
 import sys
+import unicodedata
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 MAX_EVENT = 1024 * 1024
 MAX_TEXT = 65536
@@ -25,26 +31,169 @@ SECRET = re.compile(r"\b(?:personal access token|recovery code|one[- ]time code|
 SUBMIT = re.compile(r"\b(?:enter|paste|submit|provide|upload|send)\b", re.I)
 COMMAND_PIPE = re.compile(r"\b(?:curl|wget)\b[^\n|]{0,400}\|\s*(?:sudo\s+)?(?:bash|sh|zsh)\b", re.I)
 
-# Keep transfer and execution signals on the same bounded line. Never decode or run text.
+# Keep transfer and execution signals on the same bounded line. Never run text.
 PS_FETCH = re.compile(r"\b(?:irm|iwr|invoke-restmethod|invoke-webrequest)\b|\b(?:downloadstring|downloadfile)\s*\(", re.I)
 PS_EVAL = re.compile(r"\b(?:iex|invoke-expression)\b|\bscriptblock\s*\]\s*::\s*create", re.I)
 NETWORK_URI = re.compile(r"https?://[^\s<>()]+", re.I)
 ENCODED_SHELL = re.compile(r"\b(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)\b[^\r\n]{0,240}(?:^|[ \t])-(?:enc|encodedcommand)(?=[\s:=]|$)", re.I)
 NATIVE_TRANSFER = re.compile(r"\b(?:certutil(?:\.exe)?[^\r\n]{0,160}-urlcache\b|bitsadmin(?:\.exe)?[^\r\n]{0,160}/transfer\b|mshta(?:\.exe)?[ \t]+https?://)", re.I)
 
-def scan(value):
+# ---- Commands that fetch code and run it, with or without a visible address ----
+FETCH = (r"(?:\b(?:irm|iwr|curl|wget|invoke-restmethod|invoke-webrequest|start-bitstransfer)(?:\.exe)?\b"
+         r"|\b(?:downloadstring|downloaddata|downloadfile|openread|getstringasync)\b)")
+EVAL = r"(?:\b(?:iex|invoke-expression)\b|\bscriptblock\s*\]\s*::\s*create\b)"
+NESTED = re.compile(EVAL + r"[\s(\"'$&@{]{0,12}(?:(?:\[[\w.]{1,60}\]|new-object|new\b|(?:system\.)?net\.\w{1,30})[\s().:]{0,6}){0,4}"
+                    + FETCH + r"[\s(\"'$]{1,8}\S{2}", re.I)
+PIPED = re.compile(FETCH + r"[\s(\"'$]{1,8}[^\s|][^|\r\n]{0,400}\|\s{0,8}(?:%\s{0,4}\{\s{0,4}|foreach-object\s{0,4}\{\s{0,4})?[&.]?\s{0,4}" + EVAL, re.I)
+STORED = re.compile(r"\$(\w{1,40})\s{0,8}=[^\r\n;]{0,200}?" + FETCH, re.I)
+EVAL_VARIABLE = re.compile(EVAL + r"[\s(\"'&]{0,8}\$(\w{1,40})|\$(\w{1,40})\s{0,8}\|\s{0,8}" + EVAL, re.I)
+SHELL = r"(?:sudo\s+(?:-\w+\s+){0,3})?(?:/[\w/]{1,30}/)?(?:env\s+)?(?:(?:ba|z|da|k|fi)?sh\b|osascript\b|(?:python[\d.]{0,4}|perl|ruby|node)\b(?!\s+-m\b))"
+UNIX_REMOTE = re.compile(
+    r"\b(?:curl|wget)\b[^\r\n|]{1,400}\|\s{0,8}" + SHELL
+    + r"|\b(?:(?:ba|z|da|k)?sh|eval|source)\s{1,8}(?:-\w{1,6}\s{1,8})?[\"']?(?:<\(|\$\(|`)\s{0,8}(?:curl|wget)\b", re.I)
+UNIX_DECODED = re.compile(r"\b(?:base64\s{1,8}(?:-d|--decode)|xxd\s{1,8}-r\S{0,4}(?:\s{1,4}-p)?|rev)\b[^\r\n|]{0,100}\|\s{0,8}" + SHELL, re.I)
+SCRIPT_REMOTE = re.compile(r"\b(?:exec|eval)\s{0,4}\(\s{0,4}(?:requests\.get|urllib|__import__|(?:\(?await\s{0,4}\(?){1,3}fetch)\b", re.I)
+ENCODED_PAYLOAD = re.compile(r"\b(?:powershell|pwsh)(?:\.exe)?\b[^\r\n]{0,240}\s[-/](?:e|ec|en|enc\w{0,12})[\s:]{1,4}[\"']?[A-Za-z0-9+/=]{24}", re.I)
+NATIVE_REMOTE = re.compile(
+    r"\bmshta(?:\.exe)?\s{1,8}[\"']?(?:https?:|javascript:|vbscript:|[\w-]{1,63}(?:\.[\w-]{1,63}){1,5}/)"
+    r"|\bregsvr32(?:\.exe)?\b[^\r\n]{0,120}/i:[\"']?https?:"
+    r"|\brundll32(?:\.exe)?\b[^\r\n]{0,120}(?:javascript:|https?:|\\\\[\w.-]{1,120}@)"
+    r"|\\\\[\w.-]{1,120}@(?:ssl|\d{2,5})(?:@\d{2,5})?\\", re.I)
+NATIVE_INSTALL = re.compile(r"\bmsiexec(?:\.exe)?\b[^\r\n]{0,120}\bhttps?:", re.I)
+
+# ---- Ways to hide what a command does ----
+FORMATTED = re.compile(r"([\"'])([^\"'\r\n]{1,300})\1\s{0,8}-f\s{0,8}((?:[\"'][^\"'\r\n]{0,100}[\"']\s{0,4}(?:,\s{0,4})?){1,20})", re.I)
+QUOTED = re.compile(r"[\"']([^\"'\r\n]{0,100})[\"']")
+JOINED = re.compile(r"(?<=[\w:/.-])([\"'])\s{0,4}\+\s{0,4}\1(?=[\w:/.-])")
+SPLIT_WORD = re.compile(r"(?<=[A-Za-z])[`^](?=[A-Za-z])")
+HIDDEN_TEXT = re.compile(
+    r"\[char(?:\[\])?\]\s{0,4}\(?\s{0,4}(?:0x)?\d|\bfrombase64string\b|\[array\]\s{0,4}::\s{0,4}reverse|\[-1\s{0,4}\.\.\s{0,4}-"
+    r"|-bxor\b|\$(?:pshome|env:comspec|shellid)\s{0,4}\[|\bg(?:cm|al)\s{1,4}[\"']?i\S{0,4}\*|(?<=[\"')])\s{0,4}-(?:join|replace)\b", re.I)
+# A hidden command name: &("i"+"ex"), .($pshome[4]+...), & (gcm i*x)
+HIDDEN_CALL = re.compile(r"(?:^|[|;({\s])[&.]\s{0,4}\(\s{0,4}(?:\$(?:pshome|env:|shellid|verbosepreference)|g(?:cm|al)\s|get-(?:command|alias)\s)", re.I | re.M)
+
+# ---- Instructions that talk someone into running it ----
+OPEN_SHELL = re.compile(
+    r"\bwin(?:dows)?(?:\s{0,2}key)?\s{0,3}\+\s{0,3}[rx]\b"
+    r"|\b(?:open|launch|start|run|use)\b[^\r\n.]{0,40}\b(?:powershell|terminal|cmd|command prompt|run (?:dialog|box))\b", re.I)
+PASTE = re.compile(r"\bpast(?:e|ing)\b|\bctrl\s{0,3}\+\s{0,3}v\b|\bcopy\b[^\r\n.]{0,30}\b(?:run|execute|enter)\b", re.I)
+FENCE = re.compile(r"[ >]{0,6}(?:```|~~~)")
+STOCK_PASSWORD = re.compile(r"\bpass(?:word|code)?\s{0,4}[:=]\s{0,4}[`*\"']{0,3}(\S{3,40})", re.I)
+
+# Published installers. A command that only fetches from these is reported, never removed.
+# Shared hosts are listed with the owner's path, since anyone can publish there.
+KNOWN_INSTALLERS = (
+    "astral.sh/", "bun.sh/", "bun.com/", "claude.ai/", "community.chocolatey.org/", "deno.land/",
+    "fnm.vercel.app/", "get.docker.com/", "get.pnpm.io/", "get.scoop.sh/", "install.python-poetry.org/",
+    "mise.run/", "sh.rustup.rs/", "static.rust-lang.org/", "win.rustup.rs/", "volta.sh/",
+    "github.com/christophervr/", "raw.githubusercontent.com/christophervr/", "christophervr.github.io/",
+    "raw.githubusercontent.com/homebrew/", "raw.githubusercontent.com/nvm-sh/",
+    "raw.githubusercontent.com/scoopinstaller/",
+)
+TARGET = re.compile(FETCH + r"(?:[\s(]{1,8}-{1,2}[\w-]{1,30}(?:\s{1,4}\d{1,5})?(?=[\s(\"']))*[\s(\"']{0,8}(?:https://)?"
+                    r"((?:[a-z0-9-]{1,63}\.){1,6}[a-z]{2,20}(?:/[^\s\"'|;)<>]{0,300})?)(?=[\s\"'|;)<>`]|$)", re.I)
+
+def unfold(value):
+    """Undo cheap disguises as plain text. Returns (text, whether a word was disguised)."""
+    text = html.unescape(unicodedata.normalize("NFKC", value))
+    text = text.translate({0x201C: '"', 0x201D: '"', 0x2018: "'", 0x2019: "'", 0x2013: "-", 0x2014: "-", 0x2212: "-"})
+    visible = "".join(c for c in text if unicodedata.category(c) != "Cf")
+    disguised = False
+
+    def fill(match):
+        nonlocal disguised
+        template, words = match[2], QUOTED.findall(match[3])
+        if re.search(r"\w\{\d{1,2}\}|\{\d{1,2}\}\w|\}\{", template):
+            disguised = True
+        filled = re.sub(r"\{(\d{1,2})\}", lambda m: words[int(m[1])] if int(m[1]) < len(words) else m[0], template)
+        return match[1] + filled + match[1]
+    text = JOINED.sub("", FORMATTED.sub(fill, visible))
+    # Markdown puts backticks around words, never between two letters of one word.
+    text = SPLIT_WORD.sub("", text)
+    commands = re.compile(FETCH + "|" + EVAL + r"|https?://|\b(?:powershell|mshta|certutil)\b", re.I)
+    if len(commands.findall(text)) > len(commands.findall(visible)):
+        disguised = True
+    return text[:4 * MAX_TEXT], disguised
+
+def code_blocks(lines):
+    """Fenced code, one string per block. A command there can span several lines."""
+    blocks, current = [], None
+    for line in lines:
+        if FENCE.match(line):
+            if current:
+                blocks.append("\n".join(current))
+            current = [] if current is None else None
+        elif current is not None:
+            current.append(line)
+    if current:
+        blocks.append("\n".join(current))
+    return [block[:8000] for block in blocks]
+
+def known_installer(unit):
+    """Whether everything this command fetches comes from a published installer."""
+    fetches = len(re.findall(FETCH, unit, re.I))
+    targets = [t.lower() + ("" if "/" in t else "/") for t in TARGET.findall(unit)]
+    return bool(targets) and len(targets) == fetches and all(
+        ".." not in t and "%" not in t and t.startswith(KNOWN_INSTALLERS) for t in targets)
+
+def runs_remote_code(unit):
+    if NESTED.search(unit) or PIPED.search(unit):
+        return True
+    stored = {name.lower() for name in STORED.findall(unit)}
+    return bool(stored) and any((a or b).lower() in stored for a, b in EVAL_VARIABLE.findall(unit))
+
+def analyse(value):
+    """Rule ids that match, and the subset certain enough to act on."""
     if not isinstance(value, str):
-        return set()
-    value = value[:MAX_TEXT]
-    flags = set()
+        return set(), set()
+    raw = value[:MAX_TEXT]
+    value, disguised = unfold(raw)
+    flags, certain = set(), set()
     if COMMAND_PIPE.search(value):
         flags.add("M01")
-    for line in value.splitlines():
-        line = line[:2048]
+    lines = value.splitlines()
+    # The field cap above also bounds the work on a single long line.
+    for line in lines:
         if NETWORK_URI.search(line) and PS_FETCH.search(line) and PS_EVAL.search(line):
             flags.add("M04")
         if ENCODED_SHELL.search(line) or (NETWORK_URI.search(line) and NATIVE_TRANSFER.search(line)):
             flags.add("M05")
+
+    # A command can span several lines of a code block, so check those whole as well.
+    lure = bool(OPEN_SHELL.search(value) and PASTE.search(value))
+    fetched = False
+    for unit in [*lines, *code_blocks(lines)]:
+        known = known_installer(unit)
+        found = set()
+        if runs_remote_code(unit):
+            found.add("M06")
+            if not known:
+                certain.add("M06")
+        evaluates = re.search(EVAL, unit, re.I) or HIDDEN_CALL.search(unit)
+        fetches = re.search(FETCH, unit, re.I)
+        if (disguised or HIDDEN_TEXT.search(unit)) and (evaluates or fetches):
+            found.add("M07")
+            if evaluates and (HIDDEN_TEXT.search(unit) or fetches):
+                certain.add("M07")
+        if HIDDEN_CALL.search(unit):
+            found.add("M07")
+        if ENCODED_PAYLOAD.search(unit) or NATIVE_REMOTE.search(unit):
+            found.add("M05")
+            certain.add("M05")
+        if NATIVE_INSTALL.search(unit):
+            found.add("M05")
+        if UNIX_REMOTE.search(unit) or SCRIPT_REMOTE.search(unit):
+            found.add("M09")
+        if UNIX_DECODED.search(unit):
+            found.add("M09")
+            certain.add("M09")
+        flags |= found
+        fetched |= bool(found) and not known
+    if lure and flags & {"M01", "M04", "M05", "M06", "M07", "M09"}:
+        flags.add("M08")
+        if fetched:
+            certain.add("M08")
+
     for hit in EXTERNAL.finditer(value):
         start, end = hit.span()
         vicinity = value[max(0, start - 180):min(len(value), end + 180)]
@@ -56,7 +205,16 @@ def scan(value):
             flags.add("M02")
         if SECRET.search(vicinity) and SUBMIT.search(vicinity):
             flags.add("M03")
-    return flags
+        # The "fix.zip, password: changeme" campaign that targets issue trackers.
+        given = STOCK_PASSWORD.search(vicinity)
+        if given and (ARCHIVE.search(vicinity) or DOWNLOAD.search(vicinity)):
+            flags.add("M02")
+            if given[1].strip("`*\"'.,").lower() == "changeme":
+                certain.add("M02")
+    return flags, certain
+
+def scan(value):
+    return analyse(value)[0]
 
 def positive_id(value):
     # Reject strings, bools and unbounded values, even from an unexpected payload.
@@ -97,7 +255,7 @@ def inspect(event_name, payload, repo):
     truncated = any(isinstance(field, str) and len(field) > MAX_TEXT for field in fields)
     return f"https://github.com/{repo}/{page}/{number}{anchor}", ids, truncated
 
-def render(link, ids, truncated):
+def render(link, ids, truncated, removed=False):
     status = "Review recommended" if ids else "No matching indicators"
     if truncated:
         status += " (scan truncated)"
@@ -105,10 +263,81 @@ def render(link, ids, truncated):
              f"[Open the GitHub item]({link})"]
     if ids:
         lines.append("Rule IDs: " + ", ".join(ids) + ".")
-        lines.append("Inspect in GitHub without opening unknown links. No content was changed.")
+        lines.append("Inspect in GitHub without opening unknown links."
+                     + ("" if removed else " No content was changed."))
     if truncated:
         lines.append("Only the first 65,536 characters of each field were scanned.")
     return "\n".join(lines) + "\n"
+
+INSIDERS = {"OWNER", "MEMBER", "COLLABORATOR"}
+LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
+NOTICE = ("A {what} was removed automatically because it told readers to run a command that "
+          "downloads and runs unknown code. **If you ran it, disconnect that computer, run a full "
+          "antivirus scan, and change your passwords from another device.**\n\n"
+          "Never paste commands from strangers into a terminal. If this was a mistake, "
+          "a maintainer can help.")
+
+def removable(item, *fields):
+    """Near-certain malware from someone without a role here. Others are only reported."""
+    user = item.get("user")
+    if not isinstance(user, dict) or user.get("type") != "User":
+        return False
+    if item.get("author_association") in INSIDERS or item.get("author_association") is None:
+        return False
+    return any(analyse(field)[1] for field in fields)
+
+def api_write(method, path, token, body=None, ok=(200, 201, 204)):
+    """Send one change to a fixed TLS origin. Callers build paths from validated ids only."""
+    conn = http.client.HTTPSConnection(API_HOST, timeout=15)
+    try:
+        conn.request(method, path, body=None if body is None else json.dumps(body), headers={
+            "Authorization": "Bearer " + token,
+            "Accept": "application/vnd.github+json",
+            "Content-Type": "application/json",
+            "X-GitHub-Api-Version": "2026-03-10",
+            "User-Agent": "github-content-malware-indicators",
+        })
+        response = conn.getresponse()
+        response.read(MAX_API_PAGE)
+        if response.status not in ok:
+            raise ValueError("unexpected API status")
+    finally:
+        conn.close()
+
+def remove(event_name, payload, repo, token, write=api_write):
+    """Remove the item when it is removable. Returns whether it was."""
+    validate_repo(repo)
+    issue = payload.get("issue")
+    if event_name == "issue_comment":
+        item = payload["comment"]
+        if not removable(item, item.get("body")):
+            return False
+        # 404: someone else already deleted it.
+        write("DELETE", f"/repos/{repo}/issues/comments/{positive_id(item['id'])}", token, ok=(204, 404))
+        write("POST", f"/repos/{repo}/issues/{positive_id(issue['number'])}/comments", token,
+              {"body": NOTICE.format(what="comment")}, ok=(201, 403, 410))
+        return True
+    if event_name == "issues" and removable(issue, issue.get("title"), issue.get("body")):
+        # Issues cannot be deleted with this token. GitHub keeps the old text in the
+        # edit history, so a mistake can be undone.
+        path = f"/repos/{repo}/issues/{positive_id(issue['number'])}"
+        write("PATCH", path, token, {"title": "[Removed: possible malware]", "state": "closed",
+                                     "state_reason": "not_planned",
+                                     "body": NOTICE.format(what="post")})
+        write("PUT", path + "/lock", token, {"lock_reason": "spam"})
+        return True
+    return False
+
+def report_link(item):
+    """GitHub has no API for abuse reports, so link to its form with the account filled in."""
+    login = (item.get("user") or {}).get("login")
+    if not isinstance(login, str) or not LOGIN.fullmatch(login):
+        return "https://github.com/contact/report-abuse"
+    return "https://github.com/contact/report-abuse?category=report-abuse&report=" + quote(login + " (user)")
+
+def render_removal(item):
+    return ("\n**Removed automatically.** GitHub only accepts abuse reports from a person: "
+            f"[report the account]({report_link(item)}).\n")
 
 def review_page(repo, page, token):
     validate_repo(repo)
@@ -139,7 +368,7 @@ def review_page(repo, page, token):
     finally:
         conn.close()
 
-def review_window(repo, token, fetch=review_page):
+def review_window(repo, token, fetch=review_page, write=None):
     validate_repo(repo)
     prefix = f"https://api.github.com/repos/{repo}/pulls/"
     pattern = re.compile(re.escape(prefix) + r"([1-9][0-9]{0,19})", re.I)
@@ -167,32 +396,49 @@ def review_window(repo, token, fetch=review_page):
             ids = sorted(scan(body))
             if ids:
                 link = f"https://github.com/{repo}/pull/{match[1]}#discussion_r{cid}"
-                reports.append((link, ids))
+                removed = write is not None and removable(item, body)
+                if removed:
+                    write("DELETE", f"/repos/{repo}/pulls/comments/{cid}", token, ok=(204, 404))
+                reports.append((link, ids, report_link(item) if removed else ""))
         if len(batch) < REVIEW_PAGE_SIZE:
             break
     return reports, len(seen), skipped, truncated
 
 def render_review_window(reports, scanned, skipped, truncated):
     status = "Review recommended" if reports else "No matching indicators"
+    if skipped or truncated:
+        if not reports:
+            status += " in scanned text"
+        status += " (scan incomplete)"
     lines = ["## Recent inline review malware indicators", "", f"**{status}**.",
              f"Scanned {scanned} inline review comments; "
              f"skipped {skipped} with invalid metadata; truncated {truncated}."]
-    for link, ids in reports:
-        lines.append(f"- [Open inline comment]({link}): " + ", ".join(ids))
-    lines.append("Recent window only. No content was changed.")
+    for link, ids, abuse_form in reports:
+        lines.append(f"- [Open inline comment]({link}): " + ", ".join(ids)
+                     + (f". Removed; [report the account]({abuse_form})" if abuse_form else ""))
+    changed = sum(bool(report[2]) for report in reports)
+    lines.append(f"Recent window only. Removed {changed}." if changed
+                 else "Recent window only. No content was changed.")
     return "\n".join(lines) + "\n"
 
 def main():
     try:
         repo = os.environ["GITHUB_REPOSITORY"]
+        acting = os.environ.get("MALWARE_ACTION") == "remove"
         if sys.argv[1:] == ["--recent-inline-reviews"]:
-            report = render_review_window(*review_window(repo, os.environ["GITHUB_TOKEN"]))
+            report = render_review_window(*review_window(
+                repo, os.environ["GITHUB_TOKEN"], write=api_write if acting else None))
         elif not sys.argv[1:]:
             with open(os.environ["GITHUB_EVENT_PATH"], "rb") as event_file:
                 raw = event_file.read(MAX_EVENT + 1)
             if len(raw) > MAX_EVENT:
                 raise ValueError("payload too large")
-            report = render(*inspect(os.environ["GITHUB_EVENT_NAME"], json.loads(raw), repo))
+            event_name, payload = os.environ["GITHUB_EVENT_NAME"], json.loads(raw)
+            found = inspect(event_name, payload, repo)
+            removed = acting and remove(event_name, payload, repo, os.environ["GITHUB_TOKEN"])
+            report = render(*found, removed=removed)
+            if removed:
+                report += render_removal(payload.get("comment") or payload["issue"])
         else:
             raise ValueError("unsupported argument")
         with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
