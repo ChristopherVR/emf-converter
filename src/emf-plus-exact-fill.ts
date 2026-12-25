@@ -32,9 +32,9 @@
 
 import { canvasGetImageData, canvasPutImageData, createImageDataCompat, createTempCanvas } from './emf-canvas-helpers';
 import { packRgbaWord } from './emf-color-helpers';
-import { flattenBezierGdiplus, gdiplusFix } from './emf-plus-bezier';
 import { mulMatrix,pathGradientColorAt, pathGradientQuantum } from './emf-plus-brush-gradient';
 import { hatchSampler } from './emf-plus-brush-hatch';
+import { flattenUnderMatrix, withDeviceBoundary } from './emf-plus-path-gradient-boundary';
 import { prepareVertexGradient, vertexGradientColorAt } from './emf-plus-path-gradient-vertices';
 import { prepareOneD } from './emf-plus-path-gradient-oned';
 import { unpremultipliedArgb } from './emf-plus-path-gradient-fan';
@@ -219,33 +219,6 @@ function tileIndex(i: number, n: number, mirror: boolean): number {
 }
 
 /**
- * The boundary path flattened the way GDI+ flattens it for the tile bitmap: under the matrix that carries it into the bitmap (the
- * brush-to-device matrix `full`, then `toTile`), so the vertices of a curve are quantised to 28.4 after the transform.
- */
-function flattenUnderMatrix(
-	source: NonNullable<EmfPlusPathGradientShape['source']>,
-	toTile: (point: { x: number; y: number }) => { x: number; y: number },
-): Array<{ x: number; y: number }> {
-	const points = source.points.map(toTile);
-	const out: Array<{ x: number; y: number }> = [];
-	for (let k = 0; k < points.length; k++) {
-		if ((source.types[k] & 7) === 3 && k > 0 && k + 2 < points.length) {
-			const curve = points.slice(k - 1, k + 3).flatMap((p) => [gdiplusFix(p.x), gdiplusFix(p.y)]);
-			out[out.length - 1] = { x: curve[0] / 16, y: curve[1] / 16 };
-			const flat: number[] = [];
-			flattenBezierGdiplus(curve, flat);
-			for (let q = 0; q < flat.length; q += 2) out.push({ x: flat[q] / 16, y: flat[q + 1] / 16 });
-			k += 2;
-		} else {
-			out.push(points[k]);
-		}
-	}
-	const n = out.length;
-	if (n > 1 && out[0].x === out[n - 1].x && out[0].y === out[n - 1].y) out.pop();
-	return out;
-}
-
-/**
  * A tiled path gradient that is turned (rotated, sheared or mirrored) or whose bounding box is not on whole pixels. Native
  * does not step such a tile from its own bounds: it renders the unturned gradient into a bitmap of `round(right) -
  * round(left)` by `round(bottom) - round(top)` pixels, the DEVICE bounds of the tile, with the shape stretched to fill it,
@@ -376,8 +349,9 @@ export function pathGradientSampler(
 	/** The colours go into a straight-alpha ARGB bitmap (the tile bitmap of a tiled brush): premultiplied bytes convert the way native converts them. */
 	straightBitmap = false,
 ): DeviceBrushSampler | null {
-	const box = boundaryBox(shape.boundary);
 	const full = mulMatrix(device, shape.transform ?? IDENTITY);
+	shape = withDeviceBoundary(shape, full);
+	const box = boundaryBox(shape.boundary);
 	const inv = invertAffine(full);
 	if (!box || !inv) {
 		return null;

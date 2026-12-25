@@ -104,8 +104,13 @@ export function fmt(n: number): string {
 	return Object.is(r, -0) ? '0' : String(r);
 }
 
+/** A matrix coefficient multiplies coordinates of any size, so it keeps six significant digits instead of three decimals. */
+function coefficient(n: number): string {
+	return Number.isFinite(n) ? String(Number(n.toPrecision(6))) : '0';
+}
+
 function matrixAttr(m: Matrix): string {
-	return `matrix(${m.map(fmt).join(' ')})`;
+	return `matrix(${[...m.slice(0, 4).map(coefficient), ...m.slice(4).map(fmt)].join(' ')})`;
 }
 
 // ---------------------------------------------------------------------------

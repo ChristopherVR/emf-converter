@@ -39,6 +39,7 @@ import {
 	createImageDataCompat,
 	createTempCanvas,
 } from './emf-canvas-helpers';
+import { withDeviceBoundary } from './emf-plus-path-gradient-boundary';
 import { rampSteps } from './emf-plus-path-gradient-oned';
 import { emfLog } from './emf-logging';
 import { buildLinearRampTable, linearRampOf, linearRampStops } from './emf-plus-linear-ramp';
@@ -677,12 +678,13 @@ function pathPaint(
 	wrap: EmfPlusGradientWrapMode,
 	device: TransformMatrix,
 ): CanvasPattern | null {
+	const brush = shape.transform ?? IDENTITY;
+	const full = mulMatrix(device, brush);
+	shape = withDeviceBoundary(shape, full);
 	const box = boundaryBox(shape.boundary);
 	if (!box) {
 		return null;
 	}
-	const brush = shape.transform ?? IDENTITY;
-	const full = mulMatrix(device, brush);
 	const pxX = Math.hypot(full[0], full[1]);
 	const pxY = Math.hypot(full[2], full[3]);
 	return buildPattern(
