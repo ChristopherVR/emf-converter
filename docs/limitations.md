@@ -7,11 +7,10 @@ The converter is tested by comparing its output pixel for pixel with what Window
 - **GDI ClearType text.** A few small glyphs differ by a few pixels each, mostly at default quality.
 - **GDI grayscale and monochrome text.** Rotated text can differ at a few small sizes and angles, by up to about 30 pixels a glyph at 9 to 14 px.
 - **EMF+ (GDI+) text.** `DrawString` layout matches Windows for single-line, unrotated text under a uniform scale, with these exceptions:
-  - Courier New drawn without smoothing can place letters a pixel off at most sizes.
-  - Smoothed text from about 74 px up can sit 1 to 2 pixels off, with slightly different edges.
+  - Large smoothed text (from about 45 to 200 px, depending on the font) can differ when it is underlined, struck out, or uses a bold or italic style the font does not have.
   - Wrapped text drawn without smoothing supports horizontal alignment, but some centered and trimmed lines still differ. So can vertically aligned paragraphs, paragraphs drawn with smoothing, complex-script shaping, and rotated or non-uniformly scaled alignment.
-- **EMF+ images.** Most high-quality `DrawImage` calls match to within one colour level. Two cases differ visibly: a rotated or sheared image with a wrap mode, along its edges, and a rotated image reduced to about half size with half-pixel offset.
-- **EMF+ path gradients.** Tiled gradients under a rotation or shear are only approximate: most pixels are within two colour levels, but the creases between tiles can differ by more. Unrotated tiles can differ by one level in a few pixels, or slightly more on the edge of an ellipse.
+- **EMF+ images.** Most high-quality `DrawImage` calls match to within one colour level. One case differs visibly: a rotated image reduced to about half size with half-pixel offset.
+- **EMF+ path gradients.** Tiled gradients can differ by one colour level in some pixels, or slightly more on the edge of an ellipse.
 
 ## Differences by design
 

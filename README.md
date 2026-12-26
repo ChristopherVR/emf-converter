@@ -497,7 +497,7 @@ See [How it works](docs/how-it-works.md) for the pipeline, the Windows-parity de
 
 ## Limitations
 
-Output is tested pixel for pixel against what Windows itself paints: all 910 test pictures match exactly. Some cases outside those pictures still differ, such as large smoothed EMF+ text, and rotated EMF+ images and gradients that tile. Text matches Windows only when the metafile's fonts are passed in `fonts`.
+Output is tested pixel for pixel against what Windows itself paints: all 910 test pictures match exactly. Some cases outside those pictures still differ, such as rotated EMF+ images reduced with half-pixel offset, and some small rotated text. Text matches Windows only when the metafile's fonts are passed in `fonts`.
 
 See [Limitations](docs/limitations.md) for the list, [Parity notes](docs/parity-notes.md) for the measurements and [Outstanding work](docs/outstanding-work.md) for what is still open.
 
