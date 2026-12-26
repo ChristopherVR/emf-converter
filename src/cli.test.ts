@@ -154,6 +154,7 @@ describe('emf-converter CLI', () => {
 			['--bogus', 'drawing.emf'],
 			['drawing.emf', '-f', 'gif'],
 			['drawing.emf', '--quality', '2'],
+			['drawing.emf', '--viewport', 'page'],
 			['drawing.emf', '--width', 'wide'],
 			['drawing.emf', '--background', 'red'],
 			['drawing.emf', '--width'],

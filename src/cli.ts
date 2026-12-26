@@ -51,6 +51,7 @@ const OPTIONS = {
 	width: { type: 'string' },
 	height: { type: 'string' },
 	scale: { type: 'string' },
+	viewport: { type: 'string' },
 	quality: { type: 'string' },
 	background: { type: 'string' },
 	antialias: { type: 'boolean' },
@@ -67,6 +68,7 @@ type CliValues = {
 	width?: string;
 	height?: string;
 	scale?: string;
+	viewport?: string;
 	quality?: string;
 	background?: string;
 	antialias?: boolean;
@@ -97,6 +99,9 @@ Options:
       --width <px>      Maximum output width in pixels.
       --height <px>     Maximum output height in pixels.
       --scale <n>       DPI scale factor (default 1; the library clamps to 4).
+      --viewport <v>    Area an EMF covers: "bounds" (default), the drawing's
+                        extent, or "frame", the declared picture frame that
+                        Windows and Office fit to a box.
       --quality <0-1>   JPEG quality (default 0.92), or lossy WebP quality
                         (default 0.8).
       --lossy           Lossy WebP instead of the default lossless WebP.
@@ -277,6 +282,12 @@ function convertSettings(values: CliValues): Record<string, unknown> {
 	}
 	if (values.scale !== undefined) {
 		settings.dpiScale = parseNumber('scale', values.scale, (n) => n > 0, 'a positive number');
+	}
+	if (values.viewport !== undefined) {
+		if (values.viewport !== 'bounds' && values.viewport !== 'frame') {
+			throw new UsageError(`--viewport needs bounds or frame, not "${values.viewport}"`);
+		}
+		settings.viewport = values.viewport;
 	}
 	if (values.quality !== undefined) {
 		settings.quality = parseNumber('quality', values.quality, (n) => n >= 0 && n <= 1, 'a number from 0 to 1');

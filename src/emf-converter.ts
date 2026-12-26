@@ -39,7 +39,7 @@ import {
 import { decodeDibToImageData } from './emf-dib-decoder';
 import type { GdiFontCollection } from './gdi-font-engine';
 import { decodeBmpFile, payloadSize, sniffImageMime } from './emf-image-payload';
-import { parseEmfHeader, getRenderableEmfBounds, parseWmfHeader } from './emf-header-parser';
+import { getEmfFrameBounds, parseEmfHeader, getRenderableEmfBounds, parseWmfHeader } from './emf-header-parser';
 import { DEBUG_EMF, emfLog, emfWarn } from './emf-logging';
 import { resampleImage } from './emf-plus-image-resample';
 import { preDecodeEmfPlusImages } from './emf-plus-image-predecode';
@@ -94,6 +94,23 @@ export interface EmfConvertOptions {
 	 * prevent excessive memory usage.
 	 */
 	dpiScale?: number;
+	/**
+	 * Which EMF header rectangle the output covers.
+	 *
+	 * `'bounds'` (the default) is `rclBounds`, the extent of the ink: the
+	 * output is cropped to the drawing.
+	 *
+	 * `'frame'` is `rclFrame`, the picture's declared frame, margins
+	 * included. Windows and Office map this rectangle onto the box a picture
+	 * is placed in, so use it when the output goes into a box of the
+	 * picture's declared size. Ink outside the frame is cut off. A file whose
+	 * frame or device size is unusable falls back to `'bounds'`.
+	 *
+	 * WMF output is the same either way: a placeable WMF always covers its
+	 * header's bounding box, and other WMFs declare no frame. A WMF that
+	 * carries its original EMF follows that EMF's header.
+	 */
+	viewport?: 'bounds' | 'frame';
 	/**
 	 * Hard cap on the output canvas width/height in pixels. Guards against
 	 * pathological metafiles. Defaults to {@link MAX_CANVAS_DIMENSION} (8192).
@@ -362,7 +379,8 @@ async function replayMetafile(
 	if (emfHeader) {
 		emfLog('replayMetafile: detected EMF (valid EMR_HEADER)');
 		try {
-			const renderBounds = getRenderableEmfBounds(emfHeader);
+			const renderBounds =
+				(opts.viewport === 'frame' ? getEmfFrameBounds(view) : null) ?? getRenderableEmfBounds(emfHeader);
 			if (!renderBounds) {
 				emfLog('replayMetafile: getRenderableEmfBounds returned null');
 				return null;
@@ -1031,7 +1049,8 @@ async function processDeferredImagesSvg(
 				}
 				const nested = await convertMetafileToSvgTree(
 					bytes,
-					{ ...options, includeSize: true, idPrefix: undefined },
+					// The draw's rectangle was computed for the nested picture's bounds.
+					{ ...options, viewport: undefined, includeSize: true, idPrefix: undefined },
 					recursionDepth + 1,
 				);
 				if (nested) {

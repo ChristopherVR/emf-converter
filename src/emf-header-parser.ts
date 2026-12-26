@@ -81,6 +81,38 @@ export function getRenderableEmfBounds(header: {
 	return null;
 }
 
+/**
+ * The header's picture frame (`rclFrame`, .01 mm) in reference-device pixels:
+ * the rectangle `PlayEnhMetaFile` and GDI+ `DrawImage` map onto the
+ * destination box, whatever `rclBounds` says. Measured natively, both use
+ * `rclFrame / (100 * szlMillimeters) * szlDevice` unrounded, with no
+ * inclusive-edge pixel, and ignore `szlMicrometers`.
+ *
+ * An edge within .01 mm of a whole pixel is put on it. The header cannot
+ * record it more finely, and a 399-pixel frame that reads back as 398.99 would
+ * otherwise lose its 1:1 pixel grid.
+ *
+ * `null` when the frame is empty or inverted, or the device size is unusable.
+ */
+export function getEmfFrameBounds(view: DataView): EmfBounds | null {
+	const edge = (frameAt: number, deviceAt: number, mmAt: number): number => {
+		const perUnit = view.getInt32(deviceAt, true) / (100 * view.getInt32(mmAt, true));
+		const px = view.getInt32(frameAt, true) * perUnit;
+		const whole = Math.round(px);
+		return Math.abs(px - whole) <= perUnit ? whole : px;
+	};
+	if ([72, 76, 80, 84].some((at) => view.getInt32(at, true) <= 0)) {
+		emfWarn('getEmfFrameBounds: unusable reference device size');
+		return null;
+	}
+	const frame = { left: edge(24, 72, 80), top: edge(28, 76, 84), right: edge(32, 72, 80), bottom: edge(36, 76, 84) };
+	if (frame.right <= frame.left || frame.bottom <= frame.top) {
+		emfWarn('getEmfFrameBounds: empty or inverted frame');
+		return null;
+	}
+	return frame;
+}
+
 // ---------------------------------------------------------------------------
 // WMF header
 // ---------------------------------------------------------------------------

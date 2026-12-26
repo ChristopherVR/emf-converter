@@ -288,6 +288,9 @@ Options:
       --width <px>      Maximum output width in pixels.
       --height <px>     Maximum output height in pixels.
       --scale <n>       DPI scale factor (default 1; the library clamps to 4).
+      --viewport <v>    Area an EMF covers: "bounds" (default), the drawing's
+                        extent, or "frame", the declared picture frame that
+                        Windows and Office fit to a box.
       --quality <0-1>   JPEG quality (default 0.92), or lossy WebP quality
                         (default 0.8).
       --lossy           Lossy WebP instead of the default lossless WebP.
@@ -367,6 +370,7 @@ page. The defaults are `1252` and `437`; explicit text charsets are unchanged.
 | `oemCodePage`        | `number`                              | `437`             | Playback-device OEM code page (`GetOEMCP()`) for OEM text |
 | `maxHeight`          | `number`                              | None              | Maximum output height in pixels |
 | `dpiScale`           | `number`                              | `1`               | Resolution multiplier; clamped to `4`. `1` is the header bounds' pixel size, so raise it for sharp scaled-up previews |
+| `viewport`           | `'bounds' \| 'frame'`                 | `'bounds'`        | Area an EMF covers: the drawing's extent (`rclBounds`), or its declared picture frame (`rclFrame`), which Windows and Office map onto the box a picture is placed in |
 | `maxCanvasDimension` | `number`                              | `8192`            | Hard cap on output width/height in pixels |
 | `maxRecords`         | `number`                              | `200000`/`500000` | Records processed per stream before replay stops (EMF+ uses the higher default unless overridden) |
 | `gdiAntialias`       | `boolean`                             | `false` (PNG)     | `true` smooths every shape edge with Canvas antialiasing instead of reproducing Windows' own GDI/GDI+ rasterisation |

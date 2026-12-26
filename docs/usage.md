@@ -22,6 +22,16 @@ const smooth = await convertMetafileToDataUrl(buffer, { gdiAntialias: true });
 
 By default, PNG output reproduces the aliased edges that Windows GDI draws. EMF+ drawing follows the `SmoothingMode` recorded in the file. Set `gdiAntialias: true` to smooth all shape edges with the canvas instead.
 
+### Placing a picture in a box
+
+By default the output is cropped to the drawing itself (the EMF header's `rclBounds`). Windows and Office instead fit the picture's declared frame (`rclFrame`), margins included, to the box it is placed in. When you put the output in a box of the picture's declared size, such as the anchor of a picture in a document, ask for the frame so that nothing shifts:
+
+```ts
+const placed = await convertMetafileToSvg(buffer, { viewport: 'frame' });
+```
+
+This works for every output format. Anything drawn outside the frame is cut off.
+
 ## JPEG
 
 ```ts
