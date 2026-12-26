@@ -43,6 +43,8 @@ import { withDeviceBoundary } from './emf-plus-path-gradient-boundary';
 import { rampSteps } from './emf-plus-path-gradient-oned';
 import { emfLog } from './emf-logging';
 import { buildLinearRampTable, linearRampOf, linearRampStops } from './emf-plus-linear-ramp';
+import { isSvgContext } from './svg-capabilities';
+import type { SvgGradient } from './svg-context';
 import type {
 	CanvasContext,
 	EmfPlusGradient,
@@ -597,11 +599,15 @@ function tiledLinear(
 	const mirrorX = mirrorFlags(grad.wrapMode).x;
 	const reversed = [...grad.stops].reverse();
 	for (let k = k0; k < k1; k++) {
-		const mirrored = mirrorX && ((k % 2) + 2) % 2 === 1;
+		const mirrored = mirrorX && (k & 1) > 0;
 		for (const stop of mirrored ? reversed : grad.stops) {
 			const local = mirrored ? 1 - stop.offset : stop.offset;
-			g.addColorStop(Math.min(1, Math.max(0, (k - k0 + local) / span)), stop.color);
+			// Rounding may reach a hair past 1; the first offset is at least 0.
+			g.addColorStop(Math.min(1, (k - k0 + local) / span), stop.color);
 		}
+	}
+	if (isSvgContext(ctx)) {
+		(g as unknown as SvgGradient).tile = [grad.stops, k0, span, mirrorX];
 	}
 	return g;
 }

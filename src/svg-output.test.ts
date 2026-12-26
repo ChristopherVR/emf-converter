@@ -19,7 +19,7 @@ import {
 } from './index';
 import { encodePng } from './png-encoder';
 import { SoftwareRasterCanvas } from './software-raster';
-import { SvgContext, parseCssColor, parseFont } from './svg-context';
+import { SvgContext, neededStops, parseCssColor, parseFont } from './svg-context';
 import type { SvgNode } from './svg-tree';
 import { bytesToBase64, parseStyle, reactAttrName } from './svg-tree';
 
@@ -83,6 +83,27 @@ describe('convertMetafileToSvg*', () => {
 		const counts = countTags((await convertMetafileToSvgTree(fixture('grad-linear-a30-tile')))!);
 		expect(counts.linearGradient).toBe(1);
 		expect(counts.image).toBeUndefined();
+	});
+
+	it('writes one period of a tiled gradient without a hard seam and lets SVG repeat it', async () => {
+		const gradients: SvgNode[] = [];
+		walk((await convertMetafileToSvgTree(fixture('grad-linear-a30-flipx')))!, (n) => n.tag === 'linearGradient' && gradients.push(n));
+		expect(gradients).toHaveLength(1);
+		expect(gradients[0].attrs.spreadMethod).toBe('reflect');
+		// Two colours: nothing in between is needed.
+		expect(gradients[0].children!.map((s) => s.attrs.offset)).toEqual(['0', '1']);
+	});
+
+	it('leaves out gradient stops on the line between their neighbours', () => {
+		const grey = (v: number) => ({ color: `#${v.toString(16).padStart(2, '0').repeat(3)}`, alpha: 1 });
+		const ramp = Array.from({ length: 257 }, (_, k) => k / 256);
+		// A table of 257 rounded knots: up to white in the middle and down again.
+		const tent = ramp.map((t) => grey(Math.floor(77 + 178 * (1 - Math.abs(2 * t - 1)) + 0.5)));
+		expect(neededStops(ramp, tent)).toEqual([0, 128, 256]);
+		// A bend of more than a rounding stays, and so do both stops of a hard edge.
+		expect(neededStops([0, 0.5, 1], [grey(0), grey(10), grey(16)])).toEqual([0, 1, 2]);
+		expect(neededStops([0, 0.5, 0.5, 1], [grey(0), grey(0), grey(255), grey(255)])).toEqual([0, 1, 2, 3]);
+		expect(neededStops([0, 0.5, 1], [grey(9), { color: '#090909', alpha: 0.5 }, grey(9)])).toEqual([0, 1, 2]);
 	});
 
 	it('expresses a GDI pattern-brush fill as a native, unfiltered <pattern>', async () => {
