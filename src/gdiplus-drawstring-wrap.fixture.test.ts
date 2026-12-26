@@ -17,7 +17,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { windowsFonts } from './__fixtures__/gdi-parity-harness';
 import { ensureNodeCanvasModule } from './emf-canvas-helpers';
 import { convertMetafileToDataUrl } from './emf-converter';
-import { layoutPlusLines } from './emf-plus-text-image-handlers';
+import { layoutPlusLines } from './emf-plus-text-lines';
 
 interface ParagraphFixture {
 	width: number;
@@ -31,7 +31,6 @@ const fixtures: ParagraphFixture[] = ['text-drawstring-wrap', 'text-drawstring-w
 const fontBytes = windowsFonts();
 
 // Arial's 24 px trimmed line and one centered line still differ in their spacing.
-// Courier New also has single-bit advance differences in all three alignments.
 // Fresh Windows captures vary by one glyph pixel for Tahoma and Times New Roman.
 const OPEN: Record<string, number> = {
 	'sentence-em24-w120': 172,
@@ -42,9 +41,6 @@ const OPEN: Record<string, number> = {
 	'times-wrap-near': 1,
 	'times-wrap-center': 1,
 	'times-wrap-far': 1,
-	'courier-wrap-near': 416,
-	'courier-wrap-center': 402,
-	'courier-wrap-far': 414,
 };
 
 beforeAll(async () => {

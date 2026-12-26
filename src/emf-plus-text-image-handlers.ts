@@ -34,6 +34,9 @@ import { replayEmfPlusPath } from './emf-plus-path';
 import { readPlusPoints } from './emf-plus-read-helpers';
 import { strokePlusGeometry } from './emf-plus-stroke';
 import { layoutPlusAlignedString } from './emf-plus-text-alignment';
+import { layoutPlusLines, STRING_FORMAT_LINE_LIMIT, STRING_FORMAT_NO_CLIP, STRING_FORMAT_NO_WRAP, trimPlusLines } from './emf-plus-text-lines';
+import { layoutPlusTextPath, plusTextIsPath, plusTextPath, type PlacedGlyph } from './gdiplus-text-path';
+import type { TtfFont } from './ttf-font';
 import {
 	resolveBrushPaint,
 	applyPlusWorldTransform,
@@ -461,7 +464,10 @@ function realizePlusEngineFont(
 	// contrast (see applyTextContrast), so a solid colour goes through the
 	// coverage path too.
 	const solidViaCoverage = !!color && graySmooth && !isSvgContext(rCtx.ctx);
-	const sampler = isSvgContext(rCtx.ctx) ? null : solidViaCoverage ? solidSampler(cssColorToArgb(paint as string) ?? 0xff000000) : color ? null : brushSampler;
+	// A translucent solid colour has no CSS hex: it takes the coverage path under every hint.
+	const argb = typeof paint === 'string' ? cssColorToArgb(paint) : null;
+	const sampler = isSvgContext(rCtx.ctx) ? null : solidViaCoverage ? solidSampler(argb ?? 0xff000000) : color ? null
+		: brushSampler ?? (argb === null ? null : solidSampler(argb));
 	const unit = font.unit ?? 0;
 	if (!fonts || (!color && !sampler) || (unit !== 0 && unit !== 2)) {
 		return null;
@@ -583,6 +589,57 @@ function paintPlusEngineRun(
 	return true;
 }
 
+/** A record's brush: its flags (bit 15: `value` is a colour) and brush id or colour. */
+interface PlusBrushRef {
+	flags: number;
+	value: number;
+}
+
+/**
+ * The face whose outlines GDI+ fills for this font, or null when it draws glyph bitmaps (see {@link plusTextIsPath}). SVG
+ * output keeps its text route. Synthetic styles, underlined or struck-out text and unequal scales keep the bitmaps too:
+ * how GDI+ draws those as paths is not measured.
+ */
+function plusPathFace(rCtx: EmfPlusReplayCtx, ef: PlusEngineFont): TtfFont | null {
+	const { realized, m } = ef;
+	return realized.mode === 'gray' && !realized.syntheticBold && !realized.syntheticItalic && !ef.underline && !ef.strikeOut &&
+		m[0] === m[3] && !isSvgContext(rCtx.ctx) && !!realized.designOutline && plusTextIsPath(realized.ttf as TtfFont, ef.emPx)
+		? realized.ttf as TtfFont : null;
+}
+
+/** Fills the outlines of placed glyphs (world units, `scale` per font unit), antialiased whatever the SmoothingMode. */
+function fillPlusTextPath(
+	rCtx: EmfPlusReplayCtx,
+	brush: PlusBrushRef,
+	font: GdiRealizedFont,
+	glyphs: readonly PlacedGlyph[],
+	scale: number,
+	clip?: { x: number; y: number; w: number; h: number },
+): boolean {
+	const path = plusTextPath((g) => font.designOutline!(g), glyphs, scale);
+	if (path.points.length === 0) return true;
+	const { ctx } = rCtx;
+	const antiAlias = rCtx.antiAlias;
+	rCtx.antiAlias = true;
+	ctx.save();
+	try {
+		if (clip) {
+			const m = plusWorldMatrix(rCtx);
+			const left = Math.round(m[0] * clip.x + m[4]);
+			const top = Math.round(m[3] * clip.y + m[5]);
+			ctx.setTransform(1, 0, 0, 1, 0, 0);
+			ctx.beginPath();
+			ctx.rect(left, top, Math.round(m[0] * (clip.x + clip.w) + m[4]) - left, Math.round(m[3] * (clip.y + clip.h) + m[5]) - top);
+			ctx.clip();
+		}
+		fillPlusPath(rCtx, brush.flags, brush.value, path);
+	} finally {
+		ctx.restore();
+		rCtx.antiAlias = antiAlias;
+	}
+	return true;
+}
+
 /**
  * Draws an EmfPlusDrawString with the GDI font engine when fonts were
  * supplied and the world transform is unrotated. Single-line AntiAlias
@@ -602,6 +659,7 @@ function drawPlusStringWithEngine(
 	alignment: number,
 	format?: EmfPlusStringFormat,
 	brushSampler: DeviceBrushSampler | null = null,
+	brush?: PlusBrushRef,
 ): boolean {
 	const defaultFormat = !format || (
 		format.flags === 0 && format.alignment === 0 && format.lineAlignment === 0 &&
@@ -616,6 +674,13 @@ function drawPlusStringWithEngine(
 	}
 	const { realized, emPx, m, unhinted } = ef;
 	const codes = Array.from(text, (character) => character.codePointAt(0)!);
+	const outlines = brush ? plusPathFace(rCtx, ef) : null;
+	if (outlines && !(format && format.flags & 3)) {
+		const scale = font.emSize / outlines.unitsPerEm;
+		const { glyphs, clipped } = layoutPlusTextPath(outlines, codes, format, layoutW / scale, layoutH / scale);
+		return fillPlusTextPath(rCtx, brush!, realized, glyphs.map((g) => ({ ...g, x: layoutX + g.x * scale, y: layoutY + g.y * scale })), scale,
+			clipped ? { x: layoutX, y: layoutY, w: layoutW, h: layoutH } : undefined);
+	}
 	if (format && (alignment !== 0 || format.lineAlignment !== 0) && unhinted &&
 		m[0] === m[3] && Math.fround(emPx) === realized.ppem) {
 		// Native scales the layout rectangle into device units before placing
@@ -647,8 +712,7 @@ function drawPlusStringWithEngine(
 		? Math.max(Math.round(exactAscent), realized.ascent) : Math.ceil(exactAscent);
 	const leading = emPx * (format?.leadingMargin ?? PLUS_LEADING_EM);
 	const trailing = emPx * (format?.trailingMargin ?? PLUS_LEADING_EM);
-	let x = m[0] * layoutX + m[4] + leading;
-	if (!unhinted) x = Math.round(x);
+	const exactX = m[0] * layoutX + m[4] + leading;
 	const y = m[3] * layoutY + m[5] + ascent;
 	// Without grid fitting GDI+ spaces glyphs by their linear advances times
 	// the format's tracking (1.03 for the default format, 1 for
@@ -666,7 +730,24 @@ function drawPlusStringWithEngine(
 		return unhinted ? designUnits ? realized.designAdvance!(gi, tracking) : realized.advance(gi) * tracking
 			: ctGrid ? realized.ctGridAdvance!(gi) : realized.advance(gi);
 	};
-	const dx = unhinted || ctGrid ? codes.map(advanceOf) : null;
+	// A fixed-pitch face is not spaced by its hinted advances: every grid-fitted glyph sits at the unrounded line start
+	// plus the tracked design advances before it, rounded to a whole pixel for single-bit text and kept fractional for
+	// smoothed text (`gdiplus-drawstring-fixed-pitch.fixture.test.ts`: Courier New, Consolas and Lucida Console).
+	const fixedPitch = !unhinted && designUnits && !!ttf.isFixedPitch;
+	const snapPens = realized.mode === 'mono';
+	/** Advances from `origin`, where the first glyph is drawn, for a line whose unrounded start is `start`. */
+	const fixedPitchDx = (lineCodes: readonly number[], start: number, origin: number): number[] => {
+		let pen = start;
+		let drawn = origin;
+		return lineCodes.map((c) => {
+			const from = drawn;
+			pen += realized.designAdvance!(realized.glyphIndex(c), tracking);
+			drawn = snapPens ? Math.round(pen) : pen;
+			return drawn - from;
+		});
+	};
+	const x = unhinted || (fixedPitch && !snapPens) ? exactX : Math.round(exactX);
+	const dx = fixedPitch ? fixedPitchDx(codes, exactX, x) : unhinted || ctGrid ? codes.map(advanceOf) : null;
 	const left = m[0] * layoutX + m[4];
 	const top = m[3] * layoutY + m[5];
 	const width = m[0] * layoutW;
@@ -706,24 +787,7 @@ function drawPlusStringWithEngine(
 		if (lines.length > visible) {
 			if (alignment !== 0) return false;
 			clip = rect;
-			const kept = lines.slice(0, Math.max(0, visible));
-			// Character trimming (the default) fills the last visible line with the rest of the text, broken between
-			// characters (measured: "FOX HE" where the untrimmed line holds "FOX").
-			if (kept.length > 0 && (format?.trimming ?? 1) === 1) {
-				const last = kept[kept.length - 1];
-				let end = last.start;
-				while (end < codes.length && codes[end] !== 10 && codes[end] !== 13) {
-					let w = 0;
-					for (let i = last.start; i <= end; i++) w += fit[i];
-					if (w > available && end > last.start) break;
-					end++;
-				}
-				while (end > last.start && codes[end - 1] === 32) end--;
-				const keptLine = { start: last.start, end };
-				if (end > last.end) characterTrimmedLine = keptLine;
-				kept[kept.length - 1] = keptLine;
-			}
-			lines = kept;
+			({ lines, trimmed: characterTrimmedLine } = trimPlusLines(lines, codes, fit, available, visible, format?.trimming));
 		}
 	}
 	if (lines.length === 0) {
@@ -748,8 +812,12 @@ function drawPlusStringWithEngine(
 			const k = i + 1 < line.end && ttf.kerning ? (ttf.kerning(realized.glyphIndex(codes[i]), realized.glyphIndex(codes[i + 1])) * emPx) / ttf.unitsPerEm : 0;
 			return unhinted ? k : Math.round(k);
 		};
-		const lineDx = Array.from({ length: line.end - line.start }, (_, k) => advanceOf(codes[line.start + k]) + kern(line.start + k));
-		if (line === characterTrimmedLine && !unhinted && realized.mode === 'mono') {
+		// Paragraph lines snap a start on half a pixel (as float32) down (Courier New at em 15: 12.5 is drawn at 12),
+		// single lines up.
+		const nearX = fixedPitch && snapPens ? Math.ceil(Math.fround(exactX) - 0.5) : x;
+		let lineDx = fixedPitch ? fixedPitchDx(lineCodes, exactX, nearX)
+			: Array.from({ length: line.end - line.start }, (_, k) => advanceOf(codes[line.start + k]) + kern(line.start + k));
+		if (line === characterTrimmedLine && !unhinted && !fixedPitch && realized.mode === 'mono') {
 			// A character-trimmed line can start words at their measured layout positions while
 			// retaining hinted spacing within each word.
 			let measured = left + leading;
@@ -765,15 +833,18 @@ function drawPlusStringWithEngine(
 				}
 			}
 		}
-		let lineX = x;
+		let lineX = nearX;
 		if (alignment !== 0) {
 			// Grid-fitted lines align by their painted advances. A one-glyph line uses
 			// its design advance. Round each offset to float32 before snapping the start.
-			const lineWidth = lineDx.length === 1 ? designWidths[line.start] : lineDx.reduce((sum, advance) => sum + advance, 0);
+			const lineWidth = lineDx.length === 1 ? designWidths[line.start]
+				: fixedPitch ? designWidths.slice(line.start, line.end).reduce((sum, advance) => sum + advance, 0)
+				: lineDx.reduce((sum, advance) => sum + advance, 0);
 			const paddedWidth = Math.fround(lineWidth + Math.fround(leading + trailing));
 			const shift = Math.fround(alignment / 2 * Math.fround(width - paddedWidth));
 			const start = Math.fround(Math.fround(left + shift) + leading);
 			lineX = Math.ceil(start - 0.5);
+			if (fixedPitch) lineDx = fixedPitchDx(lineCodes, start, lineX);
 		}
 		paintPlusEngineRun(rCtx, ef, {
 			codes: lineCodes,
@@ -792,61 +863,6 @@ function trimmedLength(codes: readonly number[]): number {
 	let n = codes.length;
 	while (n > 0 && codes[n - 1] === 32) n--;
 	return n;
-}
-
-/** StringFormatFlagsNoWrap: no wrapping at the layout width. */
-const STRING_FORMAT_NO_WRAP = 0x1000;
-/** StringFormatFlagsLineLimit: only whole lines inside the layout rectangle are drawn. */
-const STRING_FORMAT_LINE_LIMIT = 0x2000;
-/** StringFormatFlagsNoClip: the text is not clipped to the layout rectangle. */
-const STRING_FORMAT_NO_CLIP = 0x4000;
-
-/**
- * Breaks DrawString text into lines, as `[start, end)` code ranges without the trailing spaces: at CR, LF and CRLF,
- * and, where `available` (device pixels) is finite, greedily after spaces, a word longer than a line breaking
- * between characters. The spaces at a wrap are dropped. Measured with single-bit Arial at em 16: the line contents
- * of a 34-character sentence at widths 60 to 180 and of a 14-letter word at widths 40 to 100.
- */
-export function layoutPlusLines(codes: readonly number[], advances: readonly number[], available: number): Array<{ start: number; end: number }> {
-	const lines: Array<{ start: number; end: number }> = [];
-	const trimEnd = (start: number, end: number): number => {
-		while (end > start && codes[end - 1] === 32) end--;
-		return end;
-	};
-	const width = (start: number, end: number): number => {
-		let w = 0;
-		for (let i = start; i < end; i++) w += advances[i];
-		return w;
-	};
-	let p = 0;
-	while (p <= codes.length) {
-		let e = p;
-		while (e < codes.length && codes[e] !== 10 && codes[e] !== 13) e++;
-		let pos = p;
-		do {
-			let end = trimEnd(pos, e);
-			if (Number.isFinite(available) && width(pos, end) > available) {
-				// The furthest break after a space that fits, else as many characters as fit (at least one).
-				let best = -1;
-				for (let i = pos + 1; i < e; i++) {
-					if (codes[i - 1] === 32 && codes[i] !== 32 && width(pos, trimEnd(pos, i)) <= available) best = i;
-				}
-				if (best > pos) {
-					end = best;
-				} else {
-					end = pos + 1;
-					while (end < e && codes[end] !== 32 && width(pos, end + 1) <= available) end++;
-				}
-			}
-			lines.push({ start: pos, end: trimEnd(pos, end) });
-			// A line of spaces only trims to nothing (`end === pos`): it is one empty line, and the rest of the
-			// line up to its break is consumed, so every pass moves on. A wrap always ends past `pos`.
-			pos = end > pos ? end : e;
-			while (pos < e && codes[pos] === 32 && pos > p) pos++;
-		} while (pos < e);
-		p = e + (codes[e] === 13 && codes[e + 1] === 10 ? 2 : 1);
-	}
-	return lines;
 }
 
 /** DriverStringOptionsCmapLookup: the glyph array holds character codes, not glyph indices. */
@@ -881,6 +897,12 @@ function drawPlusDriverString(
 		const ef = realizePlusEngineFont(rCtx, font, paint, rCtx.fonts ? deviceBrushSampler(rCtx, recFlags, brushVal) : null);
 		if (ef) {
 			const { m } = ef;
+			const outlines = realizedAdvance ? null : plusPathFace(rCtx, ef);
+			if (outlines) {
+				fillPlusTextPath(rCtx, { flags: recFlags, value: brushVal }, ef.realized,
+					codes.map((c, i) => ({ glyph: cmap ? outlines.glyphIndex(c) : c, ...positions[i] })), font.emSize / outlines.unitsPerEm);
+				return;
+			}
 			const dev = positions.map((p) => ({ x: m[0] * p.x + m[4], y: m[3] * p.y + m[5] }));
 			const step = (axis: 'x' | 'y'): number[] => dev.map((p, i) => (i + 1 < dev.length ? dev[i + 1][axis] - p[axis] : 0));
 			paintPlusEngineRun(rCtx, ef, {
@@ -984,6 +1006,7 @@ export function handleEmfPlusTextImageRecord(
 								alignment,
 								format,
 								rCtx.fonts ? deviceBrushSampler(rCtx, recFlags, brushVal) : null,
+								{ flags: recFlags, value: brushVal },
 							)
 						) {
 							return true;

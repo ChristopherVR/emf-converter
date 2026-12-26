@@ -10,7 +10,7 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { buildTestFont } from './__fixtures__/test-font';
 import { ensureNodeCanvasModule } from './emf-canvas-helpers';
 import { convertMetafileToDataUrl } from './emf-converter';
-import { layoutPlusLines } from './emf-plus-text-image-handlers';
+import { layoutPlusLines } from './emf-plus-text-lines';
 import { decodePng } from './png-decoder';
 
 /** The replay of one tiny picture takes milliseconds; the old loop ran for seconds. */

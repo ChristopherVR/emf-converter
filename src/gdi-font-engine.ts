@@ -210,6 +210,8 @@ export interface GdiFaceInfo {
 	hheaLineGap?: number;
 	/** `kern` table pair kerning in font units (TrueType faces). */
 	kerning?(left: number, right: number): number;
+	/** `post.isFixedPitch` (TrueType faces): GDI+ spaces grid-fitted DrawString glyphs by design advances. */
+	isFixedPitch?: boolean;
 }
 
 /** A font realised at one device size: what text layout and painting use. */
@@ -242,6 +244,8 @@ export interface GdiRealizedFont {
 	ctGridAdvance?(index: number): number;
 	/** GDI+ design advance: apply tracking in font units before device scaling. */
 	designAdvance?(index: number, tracking: number): number;
+	/** A glyph's unhinted outline in font units times 64 (y up); absent for raster faces. */
+	designOutline?(glyph: number): HintedGlyph;
 	rotatedAdvance(index: number, halfTurn?: boolean): number;
 	/** Unrounded linear advance, which GDI accumulates along a non-axis baseline. */
 	rotatedLinearAdvance?(index: number): number;
@@ -599,6 +603,15 @@ export class RealizedFont implements GdiRealizedFont {
 		return this.reverseCmap.get(index) ?? 0xfffd;
 	}
 
+	private designSize: HintedSize | null = null;
+
+	/** The unhinted outline of a glyph in font units times 64 (y up), composites assembled; GDI+ fills it for large text. */
+	designOutline(glyph: number): HintedGlyph {
+		const { unitsPerEm } = this.ttf;
+		this.designSize ??= new HintedSize(this.ttf, unitsPerEm, unitsPerEm, { version: 35, grayscale: true }, false);
+		return this.designSize.hintGlyph(glyph);
+	}
+
 	private gdiMonoSize: HintedSize | null = null;
 	private readonly gdiMonoOutlines = new Map<number, HintedGlyph>();
 
@@ -881,9 +894,9 @@ export class RealizedFont implements GdiRealizedFont {
 			const dropout = this.gdiPlus
 				? src.scanSet ? dropoutMode(src.scanControl, src.scanType) : 2
 				: msScanFlags(src.scanSet ? src.scanControl : this.ppem <= DEFAULT_DROPOUT_PPEM, src.scanType);
-			// GDI+ AntiAlias widens regular/italic Courier New by one grayscale
-			// sample to the right; the grid-fit hint and bold faces do not.
-			bitmap = this.gdiPlus && !this.gridFit && !m && !this.syntheticBold && !this.syntheticItalic &&
+			// GDI+ widens regular/italic Courier New by one grayscale sample to the right, grid-fitted or not; bold
+			// faces are not widened.
+			bitmap = this.gdiPlus && !m && !this.syntheticBold && !this.syntheticItalic &&
 				this.ttf.weightClass < 600 && this.ttf.family.toLowerCase() === 'courier new'
 				? rasterizeCourierGray(o, dropout)
 				: this.gdiPlus && !this.installed
@@ -1331,12 +1344,13 @@ export function resolvePpem(font: TtfFont, height: number): number {
 const CLEARTYPE_OVERSAMPLE = 6;
 
 /**
- * Courier New's regular/italic GDI+ AntiAlias raster: widen each 4x4 sample
+ * Courier New's regular/italic GDI+ grayscale raster: widen each 4x4 sample
  * row one sample right before counting coverage. Native quarter-origin
  * controls prove this is a raster adjustment, not an origin shift: all
  * left edges stay put while right edges grow. A private copy with only its
- * family renamed renders without it (CourierGrayProbe.cs); bold faces,
- * AntiAliasGridFit and classic GDI do not use this adjustment.
+ * family renamed renders without it (CourierGrayProbe.cs); bold faces and
+ * classic GDI do not use this adjustment. AntiAliasGridFit does from 37 ppem,
+ * where the face's `gasp` first allows grayscale.
  */
 function rasterizeCourierGray(o: Outline, dropout: number): GlyphBitmap | null {
 	const samples = rasterizeSamples(o, 4, 4, 1, dropout, false, false, true, true);

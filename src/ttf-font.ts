@@ -101,6 +101,9 @@ export interface TtfFont {
 	/** `head` bounding box yMax / yMin (font units). */
 	headYMax: number;
 	headYMin: number;
+	/** `head` bounding box xMin / xMax (font units). */
+	headXMin: number;
+	headXMax: number;
 	numGlyphs: number;
 	hheaAscender: number;
 	hheaDescender: number;
@@ -646,6 +649,8 @@ export function parseTrueTypeFace(view: DataView, base = 0): TtfFont | null {
 		unitsPerEm,
 		headFlags,
 		macStyle,
+		headXMin: view.getInt16(head.offset + 36),
+		headXMax: view.getInt16(head.offset + 40),
 		headYMax: view.getInt16(head.offset + 42),
 		headYMin: view.getInt16(head.offset + 38),
 		numGlyphs,

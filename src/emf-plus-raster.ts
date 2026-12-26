@@ -45,12 +45,12 @@ export type FixFigure = number[];
  * a step still rounds down). Fitted on 300 ellipses and Bezier curves read
  * back through `GraphicsPath.Flatten` (297 exact; plain rounding up, the
  * earlier model, got 248), and it keeps every earlier fill fixture exact
- * while fixing curve edges that rounding up moved by 1/16 pixel. A hair
- * below each 1/256 step still rounds down, so a coordinate GDI+ holds
- * exactly that double-precision transforms land just above stays put.
+ * while fixing curve edges that rounding up moved by 1/16 pixel. A tie
+ * between two 1/256 steps rounds up, whatever the step: measured on
+ * polygon edges at every eighth of a pixel, at 10, 94 and 200.
  */
 export function toPlusFix(v: number): number {
-	return Math.ceil(Math.round(v * 256 - 1e-6) / 16);
+	return Math.ceil(Math.floor(v * 256 + 0.5) / 16);
 }
 
 /** A coordinate in 28.4 rounded to the nearest sixteenth, halves up (see {@link aliasedRectFix}). */
