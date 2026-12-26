@@ -176,6 +176,19 @@ function tileDeviceRect(box: { x: number; y: number; w: number; h: number }, m: 
 	return [Math.floor(left + 0.5), Math.floor(top + 0.5), Math.floor(right + 0.5), Math.floor(bottom + 0.5)];
 }
 
+/** Off-diagonal elements up to this are none to GDI+: `RotateTransform(180)` leaves 1.5e-7, and its tiles are laid out without it. */
+const MATRIX_EPSILON = 2e-7;
+
+/** `m` without off-diagonal elements that are only the float32 residue of a rotation. */
+function withoutResidue(m: TransformMatrix): TransformMatrix {
+	return Math.abs(m[1]) <= MATRIX_EPSILON && Math.abs(m[2]) <= MATRIX_EPSILON ? [m[0], 0, 0, m[3], m[4], m[5]] : m;
+}
+
+/** Whether a brush-to-device matrix does more than scale and move: it rotates, shears or mirrors. */
+function isTurned(m: TransformMatrix): boolean {
+	return Math.abs(m[1]) > MATRIX_EPSILON || Math.abs(m[2]) > MATRIX_EPSILON || m[0] <= 0 || m[3] <= 0;
+}
+
 /** True when the boundary's device-space bounding box sits on whole pixels. */
 function pixelAligned(boundary: ReadonlyArray<{ x: number; y: number }>, m: TransformMatrix): boolean {
 	let x0 = Infinity;
@@ -193,7 +206,7 @@ function pixelAligned(boundary: ReadonlyArray<{ x: number; y: number }>, m: Tran
 	return [x0, y0, x1, y1].every((v) => Math.abs(v - Math.round(v)) < 1e-6);
 }
 
-/** Steps of the bilinear weights native uses when it resamples a tile (see {@link fractionalTileSampler}). */
+/** Steps of the bilinear weights native uses when it resamples a tile (see {@link tileBitmapSampler}). */
 const TILE_WEIGHT_STEPS = 2048;
 
 /** The index of a tile texel, wrapped (`mirror`: every other tile reversed). */
@@ -212,9 +225,8 @@ function tileIndex(i: number, n: number, mirror: boolean): number {
 function flattenUnderMatrix(
 	source: NonNullable<EmfPlusPathGradientShape['source']>,
 	toTile: (point: { x: number; y: number }) => { x: number; y: number },
-	full: TransformMatrix,
 ): Array<{ x: number; y: number }> {
-	const points = source.points.map((p) => toTile({ x: full[0] * p.x + full[2] * p.y + full[4], y: full[1] * p.x + full[3] * p.y + full[5] }));
+	const points = source.points.map(toTile);
 	const out: Array<{ x: number; y: number }> = [];
 	for (let k = 0; k < points.length; k++) {
 		if ((source.types[k] & 7) === 3 && k > 0 && k + 2 < points.length) {
@@ -234,50 +246,57 @@ function flattenUnderMatrix(
 }
 
 /**
- * A tiled path gradient whose bounding box is not on whole pixels. Native does not step such a tile from its
- * own fractional bounds: it renders the gradient into a bitmap of `round(right) - round(left)` by
- * `round(bottom) - round(top)` pixels, the shape scaled into it, and then draws that bitmap as a texture whose
- * origin is the real bounds' corner and whose scale is the real bounds over the bitmap, with a bilinear filter
- * (weights rounded to 1/2048). A tile of whole-pixel size at a fractional origin is therefore the whole-pixel
- * gradient shifted by the fraction. Reproduced: 99.98% of the 1.5 million pixels of the rectangles in
- * `path-gradient-tiles.json.gz` (all four tile modes). Only a scale and translation (no rotation) and
- * uniform-surround shapes are handled; anything else keeps the smooth ratio.
+ * A tiled path gradient that is turned (rotated, sheared or mirrored) or whose bounding box is not on whole pixels. Native
+ * does not step such a tile from its own bounds: it renders the unturned gradient into a bitmap of `round(right) -
+ * round(left)` by `round(bottom) - round(top)` pixels, the DEVICE bounds of the tile, with the shape stretched to fill it,
+ * and then draws that bitmap as a texture that covers the brush's bounds, through the brush and world matrices, with a
+ * bilinear filter (weights rounded to 1/2048). A tile of whole-pixel size at a fractional origin is therefore the
+ * whole-pixel gradient shifted by the fraction. Measured on rectangles, triangles, ellipses and corner colours:
+ * `path-gradient-tiles.json.gz`, `path-gradient-tile-rotations.json.gz` and `path-gradient-tile-turns.json.gz`, every
+ * rectangle pixel within one level. The matrix must be the one GDI+ holds: a 40.5 x 30.25 tile turned 90 degrees has edges
+ * on half pixels, which the float32 residue of the rotation tips.
  */
-function fractionalTileSampler(
+function tileBitmapSampler(
 	shape: EmfPlusPathGradientShape,
 	wrap: EmfPlusGradientWrapMode,
-	full: TransformMatrix,
+	device: TransformMatrix,
 ): DeviceBrushSampler | null {
-	if (Math.abs(full[1]) > 1e-9 || Math.abs(full[2]) > 1e-9 || full[0] <= 0 || full[3] <= 0) return null;
-	if (!shape.boundaryArgb.every((color) => color === shape.boundaryArgb[0])) return null;
+	const full = withoutResidue(device);
+	const turned = isTurned(full);
+	// The tile's bounds: in device space, or in brush space when the brush is turned. A curved boundary has the bounds of
+	// the path as recorded, not of its 28.4 flattened vertices.
+	const place: TransformMatrix = turned ? IDENTITY : full;
 	let x0 = Infinity;
 	let y0 = Infinity;
 	let x1 = -Infinity;
 	let y1 = -Infinity;
-	// A curved boundary has the bounds of the path as recorded, not of its 28.4 flattened vertices.
 	for (const point of shape.source ? shape.source.points : shape.boundary) {
-		const x = full[0] * point.x + full[4];
-		const y = full[3] * point.y + full[5];
+		const x = place[0] * point.x + place[4];
+		const y = place[3] * point.y + place[5];
 		x0 = Math.min(x0, x);
 		y0 = Math.min(y0, y);
 		x1 = Math.max(x1, x);
 		y1 = Math.max(y1, y);
 	}
 	const round = (v: number): number => Math.floor(v + 0.5);
-	const width = round(x1) - round(x0);
-	const height = round(y1) - round(y0);
+	const [left, top, right, bottom] = turned
+		? tileDeviceRect({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, full)
+		: [round(x0), round(y0), round(x1), round(y1)];
+	const width = right - left;
+	const height = bottom - top;
 	if (!(x1 > x0) || !(y1 > y0) || width < 1 || height < 1 || width * height > 4 * 1024 * 1024) return null;
 	const kx = width / (x1 - x0);
 	const ky = height / (y1 - y0);
-	const inv = invertTextureMatrix([(x1 - x0) / width, 0, 0, (y1 - y0) / height, x0, y0]);
+	const cell: TransformMatrix = [(x1 - x0) / width, 0, 0, (y1 - y0) / height, x0, y0];
+	const inv = invertTextureMatrix(turned ? mulMatrix(full, cell) : cell);
 	if (!inv) return null;
 	const toTile = (point: { x: number; y: number }): { x: number; y: number } => ({
-		x: (full[0] * point.x + full[4] - x0) * kx,
-		y: (full[3] * point.y + full[5] - y0) * ky,
+		x: (place[0] * point.x + place[4] - x0) * kx,
+		y: (place[3] * point.y + place[5] - y0) * ky,
 	});
 	const inner = pathGradientSampler({
 		...shape,
-		boundary: shape.source ? flattenUnderMatrix(shape.source, toTile, full) : shape.boundary.map(toTile),
+		boundary: shape.source ? flattenUnderMatrix(shape.source, toTile) : shape.boundary.map(toTile),
 		source: undefined,
 		center: toTile(shape.center),
 		transform: null,
@@ -305,14 +324,17 @@ function fractionalTileSampler(
 	return (px, py, w, h, out) => {
 		const t = texel();
 		const xs = new Float64Array(w);
-		textureRowPositions(inv, px, 0, xs, new Float64Array(w));
+		const ys = new Float64Array(w);
+		if (!turned) textureRowPositions(inv, px, 0, xs, ys);
 		for (let j = 0; j < h; j++) {
-			const v = ky * (py + j - y0);
-			const iv = Math.floor(v);
-			const wy = Math.floor((v - iv) * TILE_WEIGHT_STEPS + 0.5) / TILE_WEIGHT_STEPS;
-			const r0 = tileIndex(iv, height, mirrorY) * width;
-			const r1 = tileIndex(iv + 1, height, mirrorY) * width;
+			if (turned) textureRowPositions(inv, px, py + j, xs, ys);
+			else ys.fill(ky * (py + j - y0));
 			for (let i = 0; i < w; i++) {
+				const v = ys[i];
+				const iv = Math.floor(v);
+				const wy = Math.floor((v - iv) * TILE_WEIGHT_STEPS + 0.5) / TILE_WEIGHT_STEPS;
+				const r0 = tileIndex(iv, height, mirrorY) * width;
+				const r1 = tileIndex(iv + 1, height, mirrorY) * width;
 				const u = xs[i];
 				const iu = Math.floor(u);
 				const wx = Math.floor((u - iu) * TILE_WEIGHT_STEPS + 0.5) / TILE_WEIGHT_STEPS;
@@ -360,8 +382,8 @@ export function pathGradientSampler(
 	if (!box || !inv) {
 		return null;
 	}
-	if (wrap !== 'clamp' && !pixelAligned(shape.boundary, full)) {
-		const tiled = fractionalTileSampler(shape, wrap, full);
+	if (wrap !== 'clamp' && (isTurned(full) || !pixelAligned(shape.boundary, full))) {
+		const tiled = tileBitmapSampler(shape, wrap, full);
 		if (tiled) return tiled;
 	}
 	// Native paints a path gradient with one of two converters read from gdiplus.dll: Gouraud fan triangles when the surround colours

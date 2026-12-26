@@ -11,7 +11,7 @@ import type { EmfPlusGradientWrapMode } from './emf-types';
  * five fractional origins; the rectangles in all four wrap modes, 5 ellipses tiled). Native renders the gradient into
  * a bitmap of `round(right) - round(left)` by `round(bottom) - round(top)` pixels, the shape scaled into it, and draws
  * it as a texture from the real bounds' corner at the scale real bounds over bitmap, bilinearly (weights to 1/2048), the
- * mirrored tiles reflecting at the texel edge. `fractionalTileSampler` in `emf-plus-exact-fill.ts` reproduces it:
+ * mirrored tiles reflecting at the texel edge. `tileBitmapSampler` in `emf-plus-exact-fill.ts` reproduces it:
  * 1,535,770 of 1,536,000 rectangle pixels exact and none more than a level off (196,492 + 194,320 + 192,015 + 189,776 = 772,603
  * with the smooth ratio the tile kept before).
  */
