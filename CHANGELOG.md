@@ -4,6 +4,19 @@ All notable changes to this project are documented here.
 This file is generated from [Conventional Commits](https://www.conventionalcommits.org)
 by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [5.1.1](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.1.1) - 2026-12-26
+
+### Bug Fixes
+
+- Match Windows on rotated high-quality images with a wrap mode ([235f0af](https://github.com/ChristopherVR/emf-converter/commit/235f0af46173ec411e4a565aa73cafebd99468db))
+- Draw rotated and sheared gradient tiles the way GDI+ does ([2e18d7a](https://github.com/ChristopherVR/emf-converter/commit/2e18d7ac0fd29148f726af917ad6cbb5ad3fdcb3))
+- Match Windows spacing and outlines of fixed-pitch and large EMF+ text ([dbc32be](https://github.com/ChristopherVR/emf-converter/commit/dbc32be3fdaedb5db9775d39adc318c0be85b0c4))
+
+### Documentation
+
+- Bring limitations and outstanding work up to date for v5.1.0 ([8a8a916](https://github.com/ChristopherVR/emf-converter/commit/8a8a9164e24ee6c3c49ac937517207f83285d45e))
+- Record the fixed-pitch, large text, wrap and gradient tile work ([8bb8061](https://github.com/ChristopherVR/emf-converter/commit/8bb806154ca736a8ceb1125e30aad37e3fab05ef))
+
 ## [5.1.0](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.1.0) - 2026-12-26
 
 ### Features
