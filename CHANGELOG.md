@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 This file is generated from [Conventional Commits](https://www.conventionalcommits.org)
 by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [5.0.22](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.22) - 2026-12-26
+
+### Build & CI
+
+- **deps-dev:** Bump the npm-dependencies group with 2 updates (#45) ([b7b0b66](https://github.com/ChristopherVR/emf-converter/commit/b7b0b668e378cc09cdd796b0e7b146b03b4cbbf9))
+
 ## [5.0.21](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.21) - 2026-12-25
 
 ### Build & CI
