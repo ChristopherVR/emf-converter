@@ -9,6 +9,14 @@ The [12 October 2026 native parity review](./native-parity-review.md) records th
 
 Independent fractional RoundRect translation controls cover 576 paths in both arc directions; every native translation and every replay path is exact.
 
+## Review of the open items, 27 December 2026
+
+At v5.1.0 the report is still 910 of 910 exact, with no ink outside the compared area.
+
+- **DrawString probe.** "HxH" SingleBitPerPixelGridFit at em 8 to 80 in five faces, and "HHH" AntiAlias and AntiAliasGridFit at em 68 to 88 in Arial and Times New Roman, played one to one by GDI+. Exact sizes of 73: Arial 71, Tahoma 73, Times New Roman 72, Segoe UI 73, Courier New 10. Grayscale, under both hints: Arial is exact at 68 to 73 and at no size from 74, Times New Roman at 68 to 75 and at no size from 76.
+- **Two native states.** One of 19 native processes drew the single-bit glyphs differently: 29 Arial, 31 Tahoma and 12 Times New Roman sizes, mostly by a pixel or two. The engine from before 18 November matches that state at 71, 73 and 72 sizes and the common one at 44, 42 and 60. The current engine is the exact reverse. What selects the state is not known. Compare several fresh processes before treating a one-pixel change as a regression.
+- **Raster font mapper.** Closed since 16 October: `gdi-raster-mapper.fixture.test.ts` has all 980 large heights and widths exact.
+
 ## Windows picture sweep, 18 November 2026
 
 Against the same 910 Windows references, exact comparisons rose from 898 to 910 and differing RGB pixels fell from 371 to zero. Each comparison uses zero RGB tolerance in the common area. Render sizes and out-of-extent ink counts stayed the same for all 910 pictures.
