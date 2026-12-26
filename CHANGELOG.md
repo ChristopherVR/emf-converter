@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 This file is generated from [Conventional Commits](https://www.conventionalcommits.org)
 by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [5.1.0](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.1.0) - 2026-12-26
+
+### Features
+
+- Add a viewport option to size EMF output by its picture frame (#46) ([1116048](https://github.com/ChristopherVR/emf-converter/commit/111604888dfbcc25fa5854de3dcf823e74e1e658))
+
 ## [5.0.22](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.0.22) - 2026-12-26
 
 ### Build & CI
