@@ -1763,7 +1763,7 @@ function resampleRotatedTwoStage(
 ): ResampledBlock | null {
 	// A points draw measures its edges the way `GpGraphics::DrvDrawImage` does: the points go to device space in
 	// float32 and each edge's length is a float32 square root rounded down, then rounded up to a whole number.
-	const chain = !!(spec.pointsForm && spec.worldPoints && spec.worldMatrix && !spec.wrap);
+	const chain = !!(spec.pointsForm && spec.worldPoints && spec.worldMatrix);
 	const edges = chain ? deviceEdgeLengths(spec.worldPoints!, spec.worldMatrix!) : null;
 	const near = edges
 		? Math.abs(edges[0] - spec.srcW) <= 1.0000001 || Math.abs(edges[1] - spec.srcH) <= 1.0000001
@@ -1772,9 +1772,9 @@ function resampleRotatedTwoStage(
 	// within a pixel of the source length, the source itself) in a transparent
 	// border wide enough for the plain kernels' taps, so the pixels the
 	// destination polygon covers just outside the image's own edge read their fade.
-	// Under a WrapMode the plain kernel's overhang wraps within the intermediate (or the source), so no transparent border
-	// (a Clamp to a transparent colour is no WrapMode at all: native draws it exactly as without attributes).
-	const pad = spec.wrap ? 0 : 2;
+	// A WrapMode applies to the pre-scale only: GDI+ draws the intermediate without the attributes, so its edge fades as an
+	// unwrapped draw's does (`hq-wrap.json.gz`). Without a pre-scale the one pass takes the wrap and needs no border.
+	const pad = near && spec.wrap ? 0 : 2;
 	let img: Uint8ClampedArray;
 	let pw: number;
 	let ph: number;
@@ -1861,20 +1861,23 @@ function resampleRotatedTwoStage(
 		ex = half ? ox - 0.5 + 0.5 * (a + c) : ox;
 		ey = half ? oy - 0.5 + 0.5 * (b + d) : oy;
 	}
-	// Coverage is the destination parallelogram scan-converted from its 28.4
-	// corners by the aliased fill rule, as for NearestNeighbor.
-	const corners = [
-		[spec.srcX, spec.srcY],
-		[spec.srcX + spec.srcW, spec.srcY],
-		[spec.srcX + spec.srcW, spec.srcY + spec.srcH],
-		[spec.srcX, spec.srcY + spec.srcH],
-	].flatMap(([u, v]) => [toPlusFix(m[0] * u + m[2] * v + m[4]), toPlusFix(m[1] * u + m[3] * v + m[5])]);
+	// Coverage is the destination parallelogram scan-converted from its 28.4 corners by the aliased fill rule, as for
+	// NearestNeighbor. A points draw's corners are its own points, not the snapped origin the sampling uses.
+	const q = chain ? transformPoints(spec.worldMatrix!, spec.worldPoints!) : null;
+	const corners = q
+		? [q[0], q[1], q[2], q[3], q[2] + q[4] - q[0], q[3] + q[5] - q[1], q[4], q[5]].map(toPlusFix)
+		: [
+			[spec.srcX, spec.srcY],
+			[spec.srcX + spec.srcW, spec.srcY],
+			[spec.srcX + spec.srcW, spec.srcY + spec.srcH],
+			[spec.srcX, spec.srcY + spec.srcH],
+		].flatMap(([u, v]) => [toPlusFix(m[0] * u + m[2] * v + m[4]), toPlusFix(m[1] * u + m[3] * v + m[5])]);
 	// A points draw runs the float32 matrix chain of the second draw: the record's points against the intermediate
 	// (or the source rectangle) as the source rectangle.
 	const block = resampleImage(img, pw, ph, {
 		srcX: 0, srcY: 0, srcW: pw, srcH: ph,
 		toDevice: [a, b, c, d, ex - a * pad - c * pad, ey - b * pad - d * pad],
-		kernel: kernel === 'hq-bicubic' ? 'bicubic' : 'bilinear', halfPixelOffset: false, wrap: spec.wrap, clampArgb: spec.clampArgb,
+		kernel: kernel === 'hq-bicubic' ? 'bicubic' : 'bilinear', halfPixelOffset: false, wrap: near ? spec.wrap : undefined, clampArgb: spec.clampArgb,
 		...(chain ? {
 			pointsForm: true, worldPoints: spec.worldPoints, worldMatrix: spec.worldMatrix,
 			chainSrc: near ? [spec.srcX, spec.srcY, spec.srcW, spec.srcH] : [half ? -0.5 : 0, half ? -0.5 : 0, interW, interH],

@@ -8,9 +8,8 @@
  * - Under the other modes the draw changes only in a ring about two pixels wide along the quad's edge, where the
  *   kernel overhang reads the wrapped (or clamp-coloured) texels instead of fading out.
  * - An axis-aligned draw takes those wrapped texels through the same weights: exact at 2.25x in every mode.
- * - A rotated draw is the two-stage draw with the wrap applied to the source in the pre-scale and to the intermediate in
- *   the plain-kernel pass; its ring is still off (hundreds of pixels by more than 3 levels over 4 draws, up to the full
- *   range at the far edges), which is open.
+ * - A rotated draw is the two-stage draw with the wrap applied to the source in the pre-scale only: the intermediate is
+ *   drawn without it. Every rotated and sheared draw is within one level, and most are exact.
  */
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
@@ -35,6 +34,8 @@ const N = 12;
 const E = 96;
 const WRAPS = [undefined, 'clamp', 'clamp', 'tile', 'tile-flip-x', 'tile-flip-y', 'tile-flip-xy'] as const;
 const WRAP_NAMES = ['none', 'clamp transparent', 'clamp red', 'tile', 'flip x', 'flip y', 'flip xy'];
+
+const rotated = (c: Capture): boolean => c.deg !== 0 || c.shear !== 0;
 
 /** Pixels whose colour or alpha differ from the native draw by more than `threshold`, and the largest difference. */
 function compare(c: Capture, threshold: number): { px: number; max: number } {
@@ -61,6 +62,7 @@ function compare(c: Capture, threshold: number): { px: number; max: number } {
 			halfPixelOffset: false,
 			wrap: WRAPS[c.wrap],
 			clampArgb: c.wrap === 2 ? 0xffff0000 : 0,
+			...(rotated(c) ? { pointsForm: true, worldPoints: c.p, worldMatrix: [1, 0, 0, 1, 0, 0] as [number, number, number, number, number, number] } : {}),
 		},
 		{ w: E, h: E },
 	);
@@ -115,76 +117,29 @@ describe('high-quality draws under an ImageAttributes WrapMode (native captures)
 		expect(ring).toBe(24523);
 	});
 
-	it('snaps only the first destination corner of a rotated draw to 1/16 pixel', () => {
-		// The unwrapped rotated and sheared draws (16): the converter snaps the first corner and leaves the other two,
-		// which moves the edge vectors; snapping all three corners to 1/16 puts more pixels off.
-		const rotated = captures.filter((c) => c.wrap === 0 && (c.deg !== 0 || c.shear !== 0));
-		expect(rotated).toHaveLength(16);
-		const count = (round: (v: number) => number): number => rotated.reduce((n, c) => n + compare({ ...c, p: c.p.map(round) }, 1).px, 0);
-		const asRecorded = count((v) => v);
-		const allThree = count((v) => Math.round(v * 16) / 16);
-		expect([asRecorded, allThree]).toEqual([704, 1135]);
+	it('draws every rotated and sheared capture within one level (exact captures and differing pixels per wrap mode)', () => {
+		const tally: Record<string, [number, number]> = {};
+		for (const c of captures.filter(rotated)) {
+			const { px, max } = compare(c, 0);
+			expect(max).toBeLessThanOrEqual(1);
+			const t = (tally[WRAP_NAMES[c.wrap]] ??= [0, 0]);
+			if (px === 0) t[0]++;
+			t[1] += px;
+		}
+		expect(tally).toEqual({
+			none: [10, 6],
+			'clamp transparent': [10, 6],
+			'clamp red': [7, 10],
+			tile: [10, 6],
+			'flip x': [9, 8],
+			'flip y': [10, 6],
+			'flip xy': [9, 8],
+		});
 	});
 
-	it('pins the converter against every capture (pixels more than 3 levels off, per wrap mode and shape)', () => {
-		const tally: Record<string, number> = {};
-		for (const c of captures) {
-			const { px } = compare(c, 3);
-			const k = `${WRAP_NAMES[c.wrap]} / ${shapeOf(c)}`;
-			tally[k] = (tally[k] ?? 0) + px;
+	it('draws every axis-aligned capture within three levels', () => {
+		for (const c of captures.filter((q) => !rotated(q))) {
+			expect(compare(c, 3).px, `${WRAP_NAMES[c.wrap]} / ${shapeOf(c)}`).toBe(0);
 		}
-		// The unwrapped rotated and sheared draws carry their own residue (the pre-scale and plain-kernel arithmetic is not
-		// exact for every shape); the wrapped ones add the unmodelled far-edge ring on top.
-		expect(tally).toEqual({
-			'none / 25 deg 1.55x1.55': 4,
-			'clamp transparent / 25 deg 1.55x1.55': 4,
-			'clamp red / 25 deg 1.55x1.55': 252,
-			'tile / 25 deg 1.55x1.55': 230,
-			'flip x / 25 deg 1.55x1.55': 230,
-			'flip y / 25 deg 1.55x1.55': 230,
-			'flip xy / 25 deg 1.55x1.55': 232,
-			'none / 45 deg 1.55x1.55': 4,
-			'clamp transparent / 45 deg 1.55x1.55': 4,
-			'clamp red / 45 deg 1.55x1.55': 326,
-			'tile / 45 deg 1.55x1.55': 298,
-			'flip x / 45 deg 1.55x1.55': 294,
-			'flip y / 45 deg 1.55x1.55': 300,
-			'flip xy / 45 deg 1.55x1.55': 296,
-			'none / 0 deg 1.55x1.55': 0,
-			'clamp transparent / 0 deg 1.55x1.55': 0,
-			'clamp red / 0 deg 1.55x1.55': 0,
-			'tile / 0 deg 1.55x1.55': 0,
-			'flip x / 0 deg 1.55x1.55': 0,
-			'flip y / 0 deg 1.55x1.55': 0,
-			'flip xy / 0 deg 1.55x1.55': 0,
-			'none / 0 deg 2.25x2.25': 0,
-			'clamp transparent / 0 deg 2.25x2.25': 0,
-			'clamp red / 0 deg 2.25x2.25': 0,
-			'tile / 0 deg 2.25x2.25': 0,
-			'flip x / 0 deg 2.25x2.25': 0,
-			'flip y / 0 deg 2.25x2.25': 0,
-			'flip xy / 0 deg 2.25x2.25': 0,
-			'none / 0 deg 0.625x0.625': 0,
-			'clamp transparent / 0 deg 0.625x0.625': 0,
-			'clamp red / 0 deg 0.625x0.625': 0,
-			'tile / 0 deg 0.625x0.625': 0,
-			'flip x / 0 deg 0.625x0.625': 0,
-			'flip y / 0 deg 0.625x0.625': 0,
-			'flip xy / 0 deg 0.625x0.625': 0,
-			'none / 25 deg 2.35x1.55': 8,
-			'clamp transparent / 25 deg 2.35x1.55': 8,
-			'clamp red / 25 deg 2.35x1.55': 313,
-			'tile / 25 deg 2.35x1.55': 290,
-			'flip x / 25 deg 2.35x1.55': 286,
-			'flip y / 25 deg 2.35x1.55': 294,
-			'flip xy / 25 deg 2.35x1.55': 288,
-			'none / 0 deg 1.55x1.55 sheared': 15,
-			'clamp transparent / 0 deg 1.55x1.55 sheared': 15,
-			'clamp red / 0 deg 1.55x1.55 sheared': 257,
-			'tile / 0 deg 1.55x1.55 sheared': 247,
-			'flip x / 0 deg 1.55x1.55 sheared': 245,
-			'flip y / 0 deg 1.55x1.55 sheared': 247,
-			'flip xy / 0 deg 1.55x1.55 sheared': 246,
-		});
 	});
 });
