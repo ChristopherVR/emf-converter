@@ -91,6 +91,16 @@ export function payloadSize(p: ImagePayload): { w: number; h: number } | null {
 	return null;
 }
 
+/** Pixel size an encoded image's header states (PNG, JPEG, GIF, WebP or BMP), or `null`. */
+export function encodedImageSize(bytes: Uint8Array): { w: number; h: number } | null {
+	if (bytes.length >= 26 && bytes[0] === 0x42 && bytes[1] === 0x4d) {
+		const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+		return view.getUint32(14, true) < 16 ? null : { w: Math.abs(view.getInt32(18, true)), h: Math.abs(view.getInt32(22, true)) };
+	}
+	const mime = bytes[0] === 0xff && bytes[1] === 0xd8 ? 'image/jpeg' : sniffImageMime(bytes);
+	return mime ? payloadSize({ kind: 'encoded', bytes, mime }) : null;
+}
+
 /** Decodes a BMP file (`BM` + BITMAPFILEHEADER + DIB) without any canvas. */
 export function decodeBmpFile(bytes: ArrayBuffer): ImagePayload | null {
 	const view = new DataView(bytes);

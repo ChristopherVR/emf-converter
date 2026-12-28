@@ -60,6 +60,7 @@ import { emfWarn } from './emf-logging';
 import { acquireScratch, compositeOverlay, rewritePixels, type PixelBox } from './emf-rop2-exact';
 import { evalRop3, rop3Operands } from './emf-rop3';
 import type { EmfGdiReplayCtx } from './emf-types';
+import { readFloat } from './read-float';
 import { canReadBack } from './svg-capabilities';
 
 // ---------------------------------------------------------------------------
@@ -139,12 +140,12 @@ function readMask(rCtx: EmfGdiReplayCtx, offset: number, offBmi: number, cbBmi: 
  * means identity.
  */
 function mappedSourceRect(view: DataView, xformOff: number, xSrc: number, ySrc: number, cx: number, cy: number): { sx: number; sy: number; sw: number; sh: number } {
-	const m11 = view.getFloat32(xformOff, true);
-	const m12 = view.getFloat32(xformOff + 4, true);
-	const m21 = view.getFloat32(xformOff + 8, true);
-	const m22 = view.getFloat32(xformOff + 12, true);
-	const mdx = view.getFloat32(xformOff + 16, true);
-	const mdy = view.getFloat32(xformOff + 20, true);
+	const m11 = readFloat(view, xformOff);
+	const m12 = readFloat(view, xformOff + 4);
+	const m21 = readFloat(view, xformOff + 8);
+	const m22 = readFloat(view, xformOff + 12);
+	const mdx = readFloat(view, xformOff + 16);
+	const mdy = readFloat(view, xformOff + 20);
 	const identity = m11 === 0 && m22 === 0 && m12 === 0 && m21 === 0;
 	const a = identity ? 1 : m11;
 	const d = identity ? 1 : m22;

@@ -47,6 +47,7 @@
  * @module emf-plus-image-effects
  */
 
+import { checkBudget } from './abort-budget';
 import { nativeCurveLookup } from './replay-data';
 import { truncF32 } from './emf-plus-linear-ramp';
 
@@ -651,6 +652,7 @@ function redEyeDarknessCentre(lumas: Int32Array, w: number, h: number): { cx: nu
 	let sy = 0;
 	let sw = 0;
 	for (let y = 0; y < h; y++) {
+		checkBudget();
 		for (let x = 0; x < w; x++) {
 			const weight = 255 - lumas[y * w + x];
 			sx = truncF32(sx + truncF32(weight * x));
@@ -686,6 +688,7 @@ function correctRedEyeArea(
 	let sy = 0;
 	let sw = 0;
 	for (let y = 0; y < h; y++) {
+		checkBudget();
 		for (let x = 0; x < w; x++) {
 			const i = ((y0 + y) * stride + x0 + x) * 4;
 			const r = out[i];
@@ -760,6 +763,7 @@ function correctRedEyeArea(
 	// of a noisy centroid) is corrected but not counted, which is how both sets of captures come out right.
 	const radiusSquared = truncF32(radius * radius);
 	for (let y = 0; y < h; y++) {
+		checkBudget();
 		for (let x = 0; x < w; x++) {
 			const dx = x + 0.5 - cx;
 			const dy = y + 0.5 - cy;
@@ -793,6 +797,7 @@ function correctRedEyeArea(
 	const T = truncF32;
 	const strengthF32 = T(strength);
 	for (let y = 0; y < h; y++) {
+		checkBudget();
 		for (let x = 0; x < w; x++) {
 			const k = y * w + x;
 			const v = redness[k];
@@ -907,6 +912,7 @@ function gdipBlur(src: ArrayLike<number>, w: number, h: number, radius: number, 
 	const verticalIndex = (taps | 1) >= h ? (y: number) => Math.max(0, Math.min(h - 1, y)) : (y: number) => mirror(y, h);
 	const out = new Float64Array(w * h * 4);
 	for (let y = 0; y < h; y++) {
+		checkBudget();
 		const row = y * w * 4;
 		for (let x = 0; x < w; x++) {
 			let s0 = 0;
@@ -1278,6 +1284,7 @@ function copyBlock(
 	dy: number,
 ): void {
 	for (let y = 0; y < h; y++) {
+		checkBudget();
 		const from = ((sy + y) * width + sx) * 4;
 		dst.set(src.subarray(from, from + w * 4), ((dy + y) * bw + dx) * 4);
 	}
@@ -1331,6 +1338,7 @@ function expandedBlur(
 	const out = new Uint8ClampedArray(w * (y1 - y0) * 4);
 	const halo = new Uint8ClampedArray((y1 - y0) * 4);
 	for (let y = 0; y < y1 - y0; y++) {
+		checkBudget();
 		const from = ((y + r) * bw + r) * 4;
 		for (let i = 0; i < w * 4; i++) {
 			out[y * w * 4 + i] = Math.round(blurred[from + i]);

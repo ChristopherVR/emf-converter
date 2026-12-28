@@ -108,9 +108,10 @@ describe('lite build', () => {
 			plugins: [litePlugin()],
 		});
 		const bytes = result.outputFiles[0].contents;
-		// 427 KB minified and 160 KB gzipped when written (the full browser
-		// build is about 1.4 MB minified); raise these only on purpose.
-		expect(bytes.length).toBeLessThan(450_000);
-		expect(gzipSync(bytes).length).toBeLessThan(170_000);
+		// 427 KB minified and 160 KB gzipped when written, 458 KB and 174 KB
+		// with the work limits (the full browser build is about 1.4 MB
+		// minified); raise these only on purpose.
+		expect(bytes.length).toBeLessThan(460_000);
+		expect(gzipSync(bytes).length).toBeLessThan(175_000);
 	});
 });

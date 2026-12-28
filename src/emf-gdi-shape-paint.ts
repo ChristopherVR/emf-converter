@@ -73,8 +73,9 @@ import { hatchBit, realizeBrush, sampleTile } from './emf-gdi-brush-pattern';
 import { gdiDeviceMatrix, hasWorldRotation } from './emf-gdi-coord';
 import { paintSpansDeferred } from './emf-gdi-raster-paint';
 import { flushRasterLayer } from './emf-gdi-raster-layer';
-import { brushPaint, layoutRasterPath, paintRasterPath, penIsCosmetic, penIsWidened } from './emf-gdi-raster-shapes';
+import { brushPaint, layoutRasterPath, paintFill, paintRasterPath, penIsCosmetic, penIsWidened } from './emf-gdi-raster-shapes';
 import {
+	drawBox,
 	isExactRop2Bitwise,
 	measurePathBox,
 	paintWithRop2PerPixel,
@@ -94,6 +95,7 @@ import {
 	strokeCosmetic,
 	styleGapsUseBackground,
 	type GdiRasterPath,
+	type DeviceBox,
 	type StyleState,
 } from './gdi-raster';
 import { isSvgContext } from './svg-capabilities';
@@ -388,6 +390,7 @@ export function strokeStyledCosmetic(
 	const paint = rop2Paint(state.rop2);
 	const bk = state.bkMode === 2 && styleGapsUseBackground(flags);
 	const segs: Array<[number, number, number, number, number, number]> = [];
+	const clip = drawBox(ctx);
 	path.figures.forEach((f, fi) => {
 		if (fi > 0) {
 			style.pos = 0;
@@ -395,9 +398,10 @@ export function strokeStyledCosmetic(
 		const p = f.closed ? [...f.pts, f.pts[0], f.pts[1]] : f.pts;
 		for (let i = 0; i + 3 < p.length; i += 2) {
 			let n = 0;
-			cosmeticLine(p[i], p[i + 1], p[i + 2], p[i + 3], () => {
-				n++;
-			});
+			const count = (pixels: number) => {
+				n += pixels;
+			};
+			cosmeticLine(p[i], p[i + 1], p[i + 2], p[i + 3], () => count(1), clip, count);
 			if (n === 0) {
 				continue;
 			}
@@ -546,11 +550,13 @@ export function paintGdiShape(rCtx: EmfGdiReplayCtx, shape: GdiShape): void {
 			const paint = brushPaint(rCtx);
 			if (paint) {
 				const fillPath = layoutRasterPath(rCtx, getPath(), shape.rectangle || shape.roundPen);
-				let spans = fillPathSpans(fillPath, fillRule === 'nonzero');
+				const winding = fillRule === 'nonzero';
 				if (shape.axisRect && shape.stroke && cosmetic) {
-					spans = withoutOutline(spans, getPath());
+					const spans = fillPathSpans(fillPath, winding, drawBox(ctx));
+					paintSpansDeferred(rCtx, withoutOutline(spans, getPath(), drawBox(ctx)), paint, state.rop2);
+				} else {
+					paintFill(rCtx, fillPath, winding, paint);
 				}
-				paintSpansDeferred(rCtx, spans, paint, state.rop2);
 			}
 		} else {
 			ensureCanvas();
@@ -577,9 +583,12 @@ export function paintGdiShape(rCtx: EmfGdiReplayCtx, shape: GdiShape): void {
 }
 
 /** `spans` minus the pixels of `path`'s one-pixel outline. */
-function withoutOutline(spans: SpanList, path: GdiRasterPath): SpanList {
+function withoutOutline(spans: SpanList, path: GdiRasterPath, clip: DeviceBox | undefined): SpanList {
 	const outline = new SpanList();
-	strokeCosmetic(path, outline, null, null);
+	strokeCosmetic(path, outline, null, null, undefined, clip);
+	if (outline.overflow) {
+		return outline;
+	}
 	const rows = new Map<number, Array<[number, number]>>();
 	const od = outline.data;
 	for (let i = 0; i < outline.length * 3; i += 3) {

@@ -33,6 +33,7 @@
  * @module emf-plus-brush-gradient
  */
 
+import { checkBudget } from './abort-budget';
 import {
 	canvasCreatePattern,
 	canvasPutImageData,
@@ -425,6 +426,7 @@ export function buildPattern(
 	};
 	const data = new Uint8ClampedArray(w * h * 4);
 	for (let j = 0; j < h; j++) {
+		checkBudget();
 		const by = rect.y + offY(j);
 		for (let i = 0; i < w; i++) {
 			const c = colorAt(rect.x + offX(i), by);

@@ -21,12 +21,14 @@
  * @module wmf-region
  */
 
+import { checkBudget } from './abort-budget';
 import { rectsClipShape, reapplyClipRegion, translateClipRegion, emptyClipShape, type ClipCombineOp } from './emf-clip-region';
 import { gdiCombineClip } from './emf-gdi-clip-records';
 import { gdiDeviceMatrix } from './emf-gdi-coord';
 import { paintSpansDeferred } from './emf-gdi-raster-paint';
 import { flushRasterLayer } from './emf-gdi-raster-layer';
 import { brushPaint } from './emf-gdi-raster-shapes';
+import { drawBox } from './emf-rop2-exact';
 import { SpanList } from './gdi-raster';
 import { selectBrush } from './wmf-objects';
 import type { WmfPlayer, WmfRegion } from './wmf-player';
@@ -103,40 +105,62 @@ function mappedRects(p: WmfPlayer, region: WmfRegion): Rect[] {
 	return region.rects.map(([l, t, r, b]) => deviceRect(p, l, t, r, b)).filter(([l, t, r, b]) => r > l && b > t);
 }
 
-/** Canvas-pixel spans covering device rectangles `rects` (each pixel once). */
-function spansOf(p: WmfPlayer, rects: Rect[]): SpanList {
-	const spans = new SpanList();
-	const rows = new Map<number, Array<[number, number]>>();
-	for (const [l, t, r, b] of rects) {
-		const x0 = Math.round(l * p.kx);
-		const x1 = Math.round(r * p.kx);
-		for (let y = Math.round(t * p.ky); y < Math.round(b * p.ky); y++) {
-			let row = rows.get(y);
-			if (!row) {
-				row = [];
-				rows.set(y, row);
-			}
-			row.push([x0, x1]);
+/**
+ * Calls `visit` for every row the rectangles cover, downwards, with the
+ * columns they cover there: sorted runs, each column once.
+ */
+function sweepRows(rects: Rect[], visit: (y: number, runs: Array<[number, number]>) => void): void {
+	const starts = [...rects].sort((a, b) => a[1] - b[1]);
+	let active: Rect[] = [];
+	let next = 0;
+	for (let y = starts[0]?.[1] ?? 0; next < starts.length || active.length > 0; y++) {
+		checkBudget();
+		if (active.length === 0) {
+			y = Math.max(y, starts[next][1]);
 		}
-	}
-	for (const y of [...rows.keys()].sort((a, b) => a - b)) {
-		const row = rows.get(y)!.sort((a, b) => a[0] - b[0]);
-		let [s0, s1] = row[0];
-		for (let i = 1; i < row.length; i++) {
-			if (row[i][0] <= s1) {
-				s1 = Math.max(s1, row[i][1]);
+		let changed = false;
+		while (next < starts.length && starts[next][1] <= y) {
+			active.push(starts[next++]);
+			changed = true;
+		}
+		if (changed) {
+			active.sort((a, b) => a[0] - b[0]);
+		}
+		active = active.filter((r) => r[3] > y);
+		const runs: Array<[number, number]> = [];
+		for (const [l, , r] of active) {
+			const last = runs[runs.length - 1];
+			if (last && l <= last[1]) {
+				last[1] = Math.max(last[1], r);
 			} else {
-				spans.add(y, s0, s1);
-				[s0, s1] = row[i];
+				runs.push([l, r]);
 			}
 		}
-		spans.add(y, s0, s1);
+		if (runs.length > 0) {
+			visit(y, runs);
+		}
 	}
+}
+
+/** Adds the canvas pixels in `clip` that device rectangles `rects` cover to `spans`, each pixel once. */
+function spansOf(p: WmfPlayer, rects: Rect[], spans: SpanList): SpanList {
+	const clip = drawBox(p.rCtx.ctx);
+	const pixels = rects.map(([l, t, r, b]): Rect => [
+		Math.max(Math.round(l * p.kx), clip?.x0 ?? -Infinity),
+		Math.max(Math.round(t * p.ky), clip?.y0 ?? -Infinity),
+		Math.min(Math.round(r * p.kx), clip?.x1 ?? Infinity),
+		Math.min(Math.round(b * p.ky), clip?.y1 ?? Infinity),
+	]);
+	sweepRows(pixels.filter(([l, t, r, b]) => r > l && b > t), (y, runs) => {
+		for (const [x0, x1] of runs) {
+			spans.add(y, x0, x1);
+		}
+	});
 	return spans;
 }
 
-/** Paints device rectangles with the selected brush (or `brushSlot`'s) under the DC's ROP2 mode. */
-function paintRects(p: WmfPlayer, rects: Rect[], brushSlot: number | null): void {
+/** Paints the pixels `scan` adds with the selected brush (or `brushSlot`'s) under the DC's ROP2 mode. */
+function paintSpans(p: WmfPlayer, scan: (into: SpanList) => SpanList, brushSlot: number | null): void {
 	const saved = p.brush;
 	if (brushSlot !== null) {
 		const b = p.objects[brushSlot];
@@ -147,7 +171,8 @@ function paintRects(p: WmfPlayer, rects: Rect[], brushSlot: number | null): void
 	}
 	const paint = brushPaint(p.rCtx);
 	if (paint) {
-		paintSpansDeferred(p.rCtx, spansOf(p, rects), paint, p.rCtx.state.rop2);
+		const draw = (spans: SpanList) => paintSpansDeferred(p.rCtx, spans, paint, p.rCtx.state.rop2);
+		draw(scan(new SpanList(draw)));
 	}
 	if (brushSlot !== null) {
 		selectBrush(p, saved);
@@ -164,7 +189,7 @@ function regionAt(p: WmfPlayer, slot: number): WmfRegion | null {
 export function wmfFillRegion(p: WmfPlayer, regionSlot: number, brushSlot: number): void {
 	const region = regionAt(p, regionSlot);
 	if (region) {
-		paintRects(p, mappedRects(p, region), brushSlot);
+		paintSpans(p, (into) => spansOf(p, mappedRects(p, region), into), brushSlot);
 	}
 }
 
@@ -172,7 +197,7 @@ export function wmfFillRegion(p: WmfPlayer, regionSlot: number, brushSlot: numbe
 export function wmfPaintRegion(p: WmfPlayer, regionSlot: number): void {
 	const region = regionAt(p, regionSlot);
 	if (region) {
-		paintRects(p, mappedRects(p, region), null);
+		paintSpans(p, (into) => spansOf(p, mappedRects(p, region), into), null);
 	}
 }
 
@@ -180,7 +205,8 @@ export function wmfPaintRegion(p: WmfPlayer, regionSlot: number): void {
 export function wmfInvertRegion(p: WmfPlayer, regionSlot: number): void {
 	const region = regionAt(p, regionSlot);
 	if (region) {
-		paintSpansDeferred(p.rCtx, spansOf(p, mappedRects(p, region)), { kind: 'solid', rgb: 0 }, 6);
+		const draw = (spans: SpanList) => paintSpansDeferred(p.rCtx, spans, { kind: 'solid', rgb: 0 }, 6);
+		draw(spansOf(p, mappedRects(p, region), new SpanList(draw)));
 	}
 }
 
@@ -205,11 +231,11 @@ function maskOf(rects: Rect[]): { x0: number; y0: number; w: number; h: number; 
 		return null;
 	}
 	const m = new Uint8Array(w * h);
-	for (const [l, t, r, b] of rects) {
-		for (let y = t; y < b; y++) {
+	sweepRows(rects, (y, runs) => {
+		for (const [l, r] of runs) {
 			m.fill(1, (y - y0) * w + (l - x0), (y - y0) * w + (r - x0));
 		}
-	}
+	});
 	return { x0, y0, w, h, m };
 }
 
@@ -231,29 +257,57 @@ export function wmfFrameRegion(p: WmfPlayer, regionSlot: number, brushSlot: numb
 	}
 	const { x0, y0, w, h } = mask;
 	const at = (x: number, y: number) => (x >= 0 && y >= 0 && x < w && y < h ? mask.m[y * w + x] : 0);
-	const frame: Rect[] = [];
-	for (let y = 0; y < h; y++) {
-		let run = -1;
-		for (let x = 0; x <= w; x++) {
-			const inside = x < w && at(x, y) === 1;
-			const inner =
-				inside &&
-				at(x - dw, y) === 1 &&
-				at(x + dw, y) === 1 &&
-				at(x, y - dh) === 1 &&
-				at(x, y + dh) === 1 &&
-				at(x - dw, y - dh) === 1 &&
-				at(x + dw, y - dh) === 1 &&
-				at(x - dw, y + dh) === 1 &&
-				at(x + dw, y + dh) === 1;
-			const onFrame = inside && !inner;
-			if (onFrame && run < 0) {
-				run = x;
-			} else if (!onFrame && run >= 0) {
-				frame.push([x0 + run, y0 + y, x0 + x, y0 + y + 1]);
-				run = -1;
+	const clip = drawBox(p.rCtx.ctx);
+	/** Adds the canvas pixels of device row `y`'s frame, whose runs are sorted and apart, to `into`. */
+	const addRow = (y: number, runs: Array<[number, number]>, into: SpanList): void => {
+		const last = Math.min(Math.round((y0 + y + 1) * p.ky), clip?.y1 ?? Infinity);
+		for (let cy = Math.max(Math.round((y0 + y) * p.ky), clip?.y0 ?? -Infinity); cy < last; cy++) {
+			let from = 0;
+			let to = 0;
+			for (const [a, b] of runs) {
+				const x0c = Math.max(Math.round((x0 + a) * p.kx), clip?.x0 ?? -Infinity);
+				const x1c = Math.min(Math.round((x0 + b) * p.kx), clip?.x1 ?? Infinity);
+				if (x1c <= x0c) {
+					continue;
+				}
+				if (to > from && x0c <= to) {
+					to = Math.max(to, x1c);
+					continue;
+				}
+				into.add(cy, from, to);
+				[from, to] = [x0c, x1c];
 			}
+			into.add(cy, from, to);
 		}
-	}
-	paintRects(p, frame, brushSlot);
+	};
+	const scan = (into: SpanList): SpanList => {
+		for (let y = 0; y < h; y++) {
+			checkBudget();
+			const runs: Array<[number, number]> = [];
+			let run = -1;
+			for (let x = 0; x <= w; x++) {
+				const inside = x < w && at(x, y) === 1;
+				const inner =
+					inside &&
+					at(x - dw, y) === 1 &&
+					at(x + dw, y) === 1 &&
+					at(x, y - dh) === 1 &&
+					at(x, y + dh) === 1 &&
+					at(x - dw, y - dh) === 1 &&
+					at(x + dw, y - dh) === 1 &&
+					at(x - dw, y + dh) === 1 &&
+					at(x + dw, y + dh) === 1;
+				const onFrame = inside && !inner;
+				if (onFrame && run < 0) {
+					run = x;
+				} else if (!onFrame && run >= 0) {
+					runs.push([run, x]);
+					run = -1;
+				}
+			}
+			addRow(y, runs, into);
+		}
+		return into;
+	};
+	paintSpans(p, scan, brushSlot);
 }

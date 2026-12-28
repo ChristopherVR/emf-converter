@@ -5,6 +5,7 @@
 import type { ClipPathCmd, ClipShape } from './emf-clip-region';
 import { flattenClipCmds } from './emf-clip-scanline';
 import type { CanvasContext, EmfPlusPath, TransformMatrix } from './emf-types';
+import { readFloat } from './read-float';
 
 // ---------------------------------------------------------------------------
 // Parse an EMF+ Path object from a DataView
@@ -52,8 +53,8 @@ export function parseEmfPlusPath(data: DataView, off: number, maxLen: number): E
 			pOff += 4;
 		} else {
 			points.push({
-				x: data.getFloat32(pOff, true),
-				y: data.getFloat32(pOff + 4, true),
+				x: readFloat(data, pOff),
+				y: readFloat(data, pOff + 4),
 			});
 			pOff += 8;
 		}

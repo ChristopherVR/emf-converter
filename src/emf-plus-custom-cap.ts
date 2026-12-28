@@ -50,6 +50,7 @@ import { recordDeviceFigures, type DeviceFigure } from './emf-plus-raster';
 import { widenFigures, type DevicePen } from './emf-plus-widen';
 import { parseEmfPlusPath } from './emf-plus-path';
 import type { CanvasContext, EmfPlusPath } from './emf-types';
+import { readFloat } from './read-float';
 
 /** A point in device (or cap) coordinates. */
 interface Pt {
@@ -160,7 +161,7 @@ export function parseCustomLineCap(view: DataView, off: number, size: number): E
 	}
 	const type = view.getInt32(off + 4, true);
 	const d = off + 8;
-	const f = (k: number): number => view.getFloat32(d + k, true);
+	const f = (k: number): number => readFloat(view, d + k);
 	const u = (k: number): number => view.getUint32(d + k, true);
 	if (type === 1) {
 		if (d + 52 > end) {

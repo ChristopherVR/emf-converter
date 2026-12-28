@@ -162,7 +162,8 @@ import {
 } from './wmf-region';
 import { wmfArcFamily, wmfEllipse, wmfRectangle, wmfRoundRect } from './wmf-shapes';
 import { wmfExtTextOut, wmfTextOut } from './wmf-text';
-import { checkBudget, runToEnd, yieldDue } from './abort-budget';
+import { checkBudget, leaveOutRecord, runToEnd, yieldDue } from './abort-budget';
+import { pollDrawing } from './drawing-poll';
 
 // ---------------------------------------------------------------------------
 // Player setup
@@ -691,10 +692,15 @@ export function* replayWmfRecordsSteps(
 		}
 		recordCount++;
 		checkBudget();
+		pollDrawing(ctx);
 		if (yieldDue()) {
 			yield;
 		}
-		playWmfRecord(p, recType, offset, recSize);
+		try {
+			playWmfRecord(p, recType, offset, recSize);
+		} catch (error) {
+			leaveOutRecord(ctx, error);
+		}
 		offset += recSize;
 	}
 	flushRasterLayer(p.rCtx);

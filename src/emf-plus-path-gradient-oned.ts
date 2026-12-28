@@ -22,6 +22,7 @@
  * @module emf-plus-path-gradient-oned
  */
 
+import { checkBudget } from './abort-budget';
 import { packPremultiplied, premultipliedColor } from './emf-plus-path-gradient-fan';
 import { blendAdjuster, presetRamp } from './emf-plus-path-gradient-curves';
 import { add, ceilInt, div, downF32, f32, floorInt, ja, jae, jb, jbe, mul, sqrt, sub, transformPoint } from './gdiplus-float';
@@ -257,7 +258,8 @@ export class OneDGradient {
 	private readonly n: number;
 	private readonly x0: number;
 	private readonly width: number;
-	private readonly rows = new Map<number | string, Float64Array | null>();
+	/** The scanline and window asked for last (pixels are read row by row): its colours from pixel `from` on. */
+	private current: { y: number; clipLeft: number; clipRight: number; from: number; colors: Float64Array | null } | null = null;
 
 	constructor(quads: BilinearQuad[], table: Uint32Array, n: number, x0: number, width: number) {
 		this.quads = quads;
@@ -273,16 +275,16 @@ export class OneDGradient {
 	 * parameter, starting from zero at the window's cut).
 	 */
 	colorAt(px: number, py: number, clipLeft = -UNCLIPPED, clipRight = UNCLIPPED): number | null {
-		const key = clipLeft === -UNCLIPPED && clipRight === UNCLIPPED ? py : `${py}:${clipLeft}:${clipRight}`;
-		let row = this.rows.get(key);
-		if (row === undefined) {
-			row = this.computeRow(py, clipLeft, clipRight);
-			this.rows.set(key, row);
+		let row = this.current;
+		if (!row || row.y !== py || row.clipLeft !== clipLeft || row.clipRight !== clipRight) {
+			const from = Math.max(this.x0, Math.floor(clipLeft));
+			const width = Math.max(0, Math.min(this.x0 + this.width, Math.ceil(clipRight)) - from);
+			row = { y: py, clipLeft, clipRight, from, colors: this.computeRow(py, clipLeft, clipRight, from, width) };
+			this.current = row;
 		}
-		if (!row) return null;
-		const i = px - this.x0;
-		if (i < 0 || i >= this.width) return null;
-		const v = row[i];
+		const i = px - row.from;
+		if (!row.colors || i < 0 || i >= row.colors.length) return null;
+		const v = row.colors[i];
 		return v < 0 ? null : v;
 	}
 
@@ -294,7 +296,8 @@ export class OneDGradient {
 		return this.table[floorInt(add(mul(this.n, u), 0.5))];
 	}
 
-	private computeRow(y: number, clipLeft: number, clipRight: number): Float64Array | null {
+	/** The colours of the pixels `[from, from + width)` of scanline `y` (-1: not painted), or `null` when it has none. */
+	private computeRow(y: number, clipLeft: number, clipRight: number, from: number, width: number): Float64Array | null {
 		let row: Float64Array | null = null;
 		const state = [0, 0];
 		const xLow = Math.max(clipLeft, this.x0 - 2);
@@ -302,7 +305,8 @@ export class OneDGradient {
 		for (const quad of this.quads) {
 			const spans = quad.spans(y, xLow, xHigh);
 			if (!spans.length) continue;
-			if (!row) row = new Float64Array(this.width).fill(-1);
+			checkBudget();
+			if (!row) row = new Float64Array(width).fill(-1);
 			state[0] = state[1] = 0;
 			const ts: number[] = [];
 			for (let k = 0; k < spans.length; k += 2) {
@@ -315,8 +319,8 @@ export class OneDGradient {
 			for (let k = 0; k < spans.length; k += 2) {
 				for (let x = spans[k]; x < spans[k + 1]; x++) {
 					const color = this.colorForPosition(ts[at++]);
-					const i = x - this.x0;
-					if (i >= 0 && i < this.width) row[i] = color;
+					const i = x - from;
+					if (i >= 0 && i < width) row[i] = color;
 				}
 			}
 		}
@@ -367,6 +371,9 @@ function toSixteenth(v: number): number {
 	return mul(floorInt(add(mul(v, 16), 0.5)), 0.0625);
 }
 
+/** Most ramp entries built: a shape a million pixels across shows no finer steps than these. */
+const MAX_RAMP_STEPS = 1 << 20;
+
 /**
  * Builds the one-dimensional gradient of a path gradient with a uniform surround colour, or `null` for shapes the previous model
  * still answers (a Blend or preset curve). `full` maps brush space to device pixels.
@@ -374,7 +381,7 @@ function toSixteenth(v: number): number {
 export function prepareOneD(shape: EmfPlusPathGradientShape, full: TransformMatrix): OneDGradient | null {
 	const count = shape.boundary.length;
 	if (count < 2) return null;
-	const n = rampSteps(shape.boundary, full);
+	const n = Math.min(MAX_RAMP_STEPS, rampSteps(shape.boundary, full));
 	// the colour ramp
 	const e0 = premultipliedColor(shape.centerArgb);
 	const e1 = premultipliedColor(shape.boundaryArgb[0] ?? 0xff000000);

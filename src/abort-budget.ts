@@ -12,7 +12,9 @@
  *   they yield to the event loop about every {@link SLICE_MS} ms
  *   ({@link yieldDue}), which is what lets `AbortSignal.timeout()` timers
  *   and `controller.abort()` calls from other tasks fire mid-replay. Without
- *   a `signal` nothing ever yields, so replay stays one uninterrupted run.
+ *   a `signal` nothing yields until memory has to be let go
+ *   ({@link requestPause}, {@link countPixels}), so replay of an ordinary
+ *   file stays one uninterrupted run.
  *
  * Once a budget trips it stays tripped, and {@link runSliced} rethrows the
  * reason after the slice even if a `catch` inside the replay swallowed the
@@ -129,6 +131,11 @@ export function untimed<T>(budget: Budget | null | undefined, load: () => Promis
 
 let active: Budget | null = null;
 
+/** True while a conversion with a time limit or signal is running. */
+export function hasBudget(): boolean {
+	return active !== null;
+}
+
 /** Stops the work if the running conversion's budget is spent; free without one. */
 export function checkBudget(): void {
 	if (active) {
@@ -136,9 +143,66 @@ export function checkBudget(): void {
 	}
 }
 
-/** True when the record loop should hand the thread back to the event loop now. */
+let pauseRequested = false;
+
+/** Pixels handed out since the last pause that {@link countPixels} asks for one at. */
+const PAUSE_PIXELS = 64 * 1024 * 1024;
+let pixelsSincePause = 0;
+
+/**
+ * Counts pixel buffers replay takes for a moment (scratch canvases, read
+ * backs). A canvas backend frees them only when the event loop turns, so a
+ * long uninterrupted run would keep every one of them.
+ */
+export function countPixels(pixels: number): void {
+	pixelsSincePause += pixels;
+	if (pixelsSincePause > PAUSE_PIXELS) {
+		pauseRequested = true;
+	}
+}
+
+/**
+ * Asks the running record loop to stop before its next record, so that the
+ * caller of {@link runSliced} can do asynchronous work (its `onPause`) that
+ * frees what replay has piled up. Needs no budget.
+ */
+export function requestPause(): void {
+	pauseRequested = true;
+}
+
+/** True when the record loop should hand the thread back to the event loop, or to `onPause`, now. */
 export function yieldDue(): boolean {
+	if (pauseRequested) {
+		return true;
+	}
 	return active !== null && active.yields && performance.now() - active.sliceStart > SLICE_MS;
+}
+
+/** Drawings that already reported a record left out. */
+const reported = new WeakSet<object>();
+
+/**
+ * For the `catch` around one record of the drawing `target`: when the record
+ * asked for more memory or work than there is (a `RangeError`), it is left
+ * out, with one warning for each drawing, and the next record is played.
+ * Any other error, and a spent budget, is thrown on.
+ */
+export function leaveOutRecord(target: object, error: unknown): void {
+	checkBudget();
+	if (!(error instanceof RangeError)) {
+		throw error;
+	}
+	if (!reported.has(target)) {
+		reported.add(target);
+		console.warn(`[emf-converter] A record that takes too much memory or work is left out: ${error.message}`);
+	}
+}
+
+/** {@link checkBudget} on every 4096th round `i` of a long loop. */
+export function checkBudgetAt(i: number): void {
+	if ((i & 4095) === 0) {
+		checkBudget();
+	}
 }
 
 /** Runs one synchronous slice of work with `budget` as the running conversion's. */
@@ -167,17 +231,33 @@ function yieldToEventLoop(): Promise<void> {
 }
 
 /**
- * Drives a replay generator to its result. Without a budget (or a signal)
- * the generator never yields and this is one synchronous run; otherwise each
- * `yield` gives the event loop a turn, after which the signal is re-read.
+ * Drives a replay generator to its result. Without a signal the generator
+ * yields only for a pause ({@link requestPause}, {@link countPixels}); with
+ * one, each `yield` gives the event loop a turn, after which the signal
+ * is re-read. `onPause` runs at a requested pause.
  */
-export async function runSliced<T>(budget: Budget | null, generator: Generator<void, T>): Promise<T> {
+export async function runSliced<T>(budget: Budget | null, generator: Generator<void, T>, onPause?: () => Promise<void>): Promise<T> {
 	for (;;) {
-		const step = runSync(budget, () => generator.next());
+		let step: IteratorResult<void, T>;
+		let paused: boolean;
+		try {
+			step = runSync(budget, () => generator.next());
+		} finally {
+			paused = pauseRequested;
+			pauseRequested = false;
+			if (paused) {
+				pixelsSincePause = 0;
+			}
+		}
 		if (step.done) {
 			return step.value;
 		}
-		await yieldToEventLoop();
+		if (paused) {
+			await onPause?.();
+		}
+		if (paused || budget?.yields) {
+			await yieldToEventLoop();
+		}
 		budget?.check();
 	}
 }

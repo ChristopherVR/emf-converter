@@ -48,6 +48,7 @@ import {
 import { strokePlusGeometry } from './emf-plus-stroke';
 import { fillPlusPath, strokePlusPath } from './emf-plus-text-image-handlers';
 import type { CanvasContext, EmfPlusPen, EmfPlusReplayCtx } from './emf-types';
+import { readFloat } from './read-float';
 
 /** Record flag W (0x2000) of FillClosedCurve: a winding (nonzero) fill; clear is alternate (even-odd). */
 const FLAG_WINDING = 0x2000;
@@ -103,7 +104,7 @@ export function handleEmfPlusCurveRecord(
 			if (recDataSize < 16) {
 				return true;
 			}
-			const tension = view.getFloat32(dataOff, true);
+			const tension = readFloat(view, dataOff);
 			const offset = view.getUint32(dataOff + 4, true);
 			const segments = view.getUint32(dataOff + 8, true);
 			const count = view.getUint32(dataOff + 12, true);
@@ -123,7 +124,7 @@ export function handleEmfPlusCurveRecord(
 			if (recDataSize < 8) {
 				return true;
 			}
-			const tension = view.getFloat32(dataOff, true);
+			const tension = readFloat(view, dataOff);
 			const count = view.getUint32(dataOff + 4, true);
 			const pts = readPlusPoints(view, dataOff + 8, end, count, recFlags);
 			const bez = pts ? cardinalSplineBeziers(pts, tension, true) : [];
@@ -138,7 +139,7 @@ export function handleEmfPlusCurveRecord(
 				return true;
 			}
 			const brush = view.getUint32(dataOff, true);
-			const tension = view.getFloat32(dataOff + 4, true);
+			const tension = readFloat(view, dataOff + 4);
 			const count = view.getUint32(dataOff + 8, true);
 			const pts = readPlusPoints(view, dataOff + 12, end, count, recFlags);
 			const bez = pts ? cardinalSplineBeziers(pts, tension, true) : [];

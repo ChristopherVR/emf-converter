@@ -124,7 +124,7 @@ describe('fillPolygonSpans', () => {
 	});
 
 	it('clips rows to the requested range', () => {
-		const px = pixels(fillPolygonSpans([[0, 0, 64, 0, 64, 64, 0, 64]], false, new SpanList(), 1, 3));
+		const px = pixels(fillPolygonSpans([[0, 0, 64, 0, 64, 64, 0, 64]], false, new SpanList(), { x0: 0, y0: 1, x1: 64, y1: 3 }));
 		expect(new Set([...px].map((p) => p.split(',')[1]))).toEqual(new Set(['1', '2']));
 	});
 });

@@ -16,6 +16,8 @@
  * @module canvas-path
  */
 
+import { checkBudgetAt } from './abort-budget';
+
 /** A 2D affine matrix `[a, b, c, d, e, f]`, as in Canvas `setTransform`. */
 export type Matrix = [number, number, number, number, number, number];
 
@@ -340,7 +342,9 @@ export function flattenPath(
 		out.push(p);
 		return p;
 	};
+	let round = 0;
 	for (const s of segs) {
+		checkBudgetAt(round++);
 		switch (s.t) {
 			case 'M':
 				cur = begin(s.x, s.y);

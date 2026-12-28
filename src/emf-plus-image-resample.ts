@@ -71,6 +71,7 @@
  * @module emf-plus-image-resample
  */
 
+import { checkBudget } from './abort-budget';
 import { invertTextureMatrix } from './emf-plus-brush-texture';
 import { addDown, bicubicSpanPositions, deviceDestRect, drawImagePointsDeviceMatrix, inferPointsMatrix, invertDown, multiplyDown, rectFormDeviceMatrix, spanPositions, transformPoints, type Mat6 } from './gdiplus-image-points';
 import { down32 } from './float32-down';
@@ -759,6 +760,7 @@ export function resampleImage(
 		// Append the halo column to the bitmap, then sample it as an ordinary one.
 		const grown = new Uint8ClampedArray((width + 1) * height * 4);
 		for (let y = 0; y < height; y++) {
+			checkBudget();
 			grown.set(rgba.subarray(y * width * 4, (y + 1) * width * 4), y * (width + 1) * 4);
 			grown.set(spec.rightHalo.subarray(y * 4, y * 4 + 4), (y * (width + 1) + width) * 4);
 		}
@@ -973,6 +975,7 @@ export function resampleImage(
 		steppedInv[0] = Math.fround(1 / Math.fround(m[0]));
 	}
 	for (let j = 0; j < h; j++) {
+		checkBudget();
 		const py = by0 + j + o;
 		let start = -1;
 		let su = 0;
@@ -1249,6 +1252,9 @@ function hqTentCdf(j: number): number {
 	return j < 0 ? -(512 * -j - 2 * j * j) : 512 * j - 2 * j * j;
 }
 
+/** The most taps one axis of a wrapped draw gets; only an absurd reduction (a source a million texels wide) has more. */
+const MAX_WRAPPED_TAPS = 2 ** 22;
+
 interface HqTaps {
 	first: number;
 	weights: number[];
@@ -1264,22 +1270,25 @@ interface HqTaps {
  * except 25 values (see `emf-plus-hq-reduction-grid.fixture.test.ts`); before the fixed-point form, floating point
  * edges were a bin off at every tie (73 of the 148 draws exact).
  *
- * `originBins` is the source origin in 1/128 texel (a whole number).
+ * `origin` is a whole number of 1/128 texel. The taps outside the `size`
+ * texels of the bitmap are left out; `Infinity` keeps them, for a WrapMode.
  */
-function hqReductionTaps(cubic: boolean, scale: number, step: number, position: (k: number) => number, origin: number, from: number, to: number): HqTaps[] {
+function hqReductionTaps(cubic: boolean, scale: number, step: number, position: (k: number) => number, origin: number, from: number, to: number, size: number): HqTaps[] {
 	const taps: HqTaps[] = [];
 	// Native weighs the edges in 16.16 fixed point: `x = (edge distance in 1/65536 texel) * s16 / 2^25`, floored, in
 	// 1/128 destination pixel. The tent's multiplier is the rounded reciprocal of the step; the cubic's is an even
 	// number, twice the rounded half scale (centre-based edges `centre -/+ s16 / 2`). Both fit the native sweeps.
 	const s16 = cubic ? 2 * Math.round(Math.fround(scale) * 32768) : Math.round(2 ** 32 / step);
-	const radius = (cubic ? 2 : 1) * (step / 65536) + 1;
+	const radius = Math.min((cubic ? 2 : 1) * (step / 65536) + 1, size === Infinity ? MAX_WRAPPED_TAPS / (to - from + 1) : Infinity);
 	for (let k = from; k <= to; k++) {
 		const p = position(k);
 		const centre = origin + p / 65536;
-		const first = Math.ceil(centre - radius);
-		const last = Math.floor(centre + radius);
+		const inside = size !== Infinity;
+		const first = Math.max(Math.ceil(centre - radius), inside ? 0 : -Infinity);
+		const last = Math.min(Math.floor(centre + radius), inside ? size - 1 : Infinity);
 		const weights: number[] = [];
 		let prev = Number.NaN;
+		checkBudget();
 		for (let t = first; t <= last + 1; t++) {
 			// 128 u at texel edge t - 1/2, u = s (e - origin - P) in destination pixels.
 			const q = (((t - 0.5 - origin) * 65536 - p) * s16) / 2 ** 25;
@@ -1450,7 +1459,7 @@ function resampleHqAxisAligned(
 		first: number;
 		weights: number[];
 	}
-	const tapsFor = (filter: ReturnType<typeof axisFilter>, step: number, offset: number, origin: number, from: number, to: number, scale: number, startShift: number, mirror = false): Taps[] => {
+	const tapsFor = (filter: ReturnType<typeof axisFilter>, step: number, offset: number, origin: number, from: number, to: number, scale: number, startShift: number, size: number, mirror = false): Taps[] => {
 		const taps: Taps[] = [];
 		// A mirrored draw steps backwards from the far end: pixel k sits at (covered pixels + fraction - k) steps.
 		// The far end of the source is a few units off in native draws, growing with the source width (3 at 512 texels, 0 at 13)
@@ -1468,7 +1477,7 @@ function resampleHqAxisAligned(
 		const originBins = origin * HQ_PHASES;
 		const wholeBins = Math.abs(originBins - Math.round(originBins)) < 1e-6;
 		if (scale < 1 && wholeBins) {
-			return hqReductionTaps(cubic, scale, step, (k) => position(k) + startShift, origin, from, to);
+			return hqReductionTaps(cubic, scale, step, (k) => position(k) + startShift, origin, from, to, spec.wrap ? Infinity : size);
 		}
 		const tabulated = cubic && wholeBins;
 		for (let k = from; k <= to; k++) {
@@ -1493,8 +1502,8 @@ function resampleHqAxisAligned(
 		}
 		return taps;
 	};
-	const colTaps = tapsFor(filterU, stepU, offsetU, spec.srcX, cx0 - xFirst, cx1 - xFirst, scaleU, startShiftU, mirrorU);
-	const rowTaps = tapsFor(filterV, stepV, offsetV, spec.srcY, cy0 - yFirst, cy1 - yFirst, scaleV, startShiftV);
+	const colTaps = tapsFor(filterU, stepU, offsetU, spec.srcX, cx0 - xFirst, cx1 - xFirst, scaleU, startShiftU, width, mirrorU);
+	const rowTaps = tapsFor(filterV, stepV, offsetV, spec.srcY, cy0 - yFirst, cy1 - yFirst, scaleV, startShiftV, height);
 	// Source rows the vertical pass reads (rows outside the bitmap are transparent).
 	let rowMin = Infinity;
 	let rowMax = -Infinity;
@@ -1623,6 +1632,7 @@ function resampleHqAxisAligned(
 	const offsets: number[] = [];
 	const weights: number[] = [];
 	for (let j = 0; j < h; j++) {
+		checkBudget();
 		const t = rowTaps[j];
 		offsets.length = 0;
 		weights.length = 0;
@@ -1720,6 +1730,7 @@ function resampleHqStretch(
 	}
 	const out = new Uint8ClampedArray(w * h * 4);
 	for (let j = 0; j < h; j++) {
+		checkBudget();
 		const run = stretchRun(state, y0 + j, x0, x0 + w);
 		if (!run) {
 			continue;
@@ -1794,6 +1805,7 @@ function resampleRotatedTwoStage(
 		ph = height + 2 * pad;
 		img = new Uint8ClampedArray(pw * ph * 4);
 		for (let y = 0; y < height; y++) {
+			checkBudget();
 			for (let x = 0; x < width; x++) {
 				const s = (y * width + x) * 4;
 				const al = rgba[s + 3];
@@ -1838,6 +1850,7 @@ function resampleRotatedTwoStage(
 		ph = H + 2 * pad;
 		img = new Uint8ClampedArray(pw * ph * 4);
 		for (let y = 0; y < pre.h; y++) {
+			checkBudget();
 			for (let x = 0; x < pre.w; x++) {
 				const dx = x + pre.x;
 				const dy = y + pre.y;
@@ -1972,6 +1985,7 @@ export function resampleNearest(
 	const dv = Math.round(inv[1] * FIX16);
 	const out = new Uint8ClampedArray(w * h * 4);
 	for (let j = 0; j < h; j++) {
+		checkBudget();
 		const py = by0 + j + o;
 		let start = -1;
 		let su = 0;

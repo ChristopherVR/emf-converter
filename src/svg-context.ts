@@ -52,6 +52,7 @@ import {
 	createImageDataCompat,
 	createTempCanvas,
 } from './emf-canvas-helpers';
+import { checkBudget, checkBudgetAt, requestPause, type Budget } from './abort-budget';
 import { encodePng } from './png-encoder';
 import { PathBuilder, flattenPath, pointInPolylines, type PathSeg } from './canvas-path';
 import { SoftwareRasterCanvas, SoftwareRasterContext, isSoftwareRaster } from './software-raster';
@@ -364,7 +365,9 @@ function pathData(segs: Seg[], m: Matrix | null, decimals = 2): string {
 			prevNum = '';
 		}
 	};
+	let round = 0;
 	for (const s of segs) {
+		checkBudgetAt(round++);
 		switch (s.t) {
 			case 'M': {
 				const [x, y] = quant(s.x, s.y);
@@ -486,6 +489,11 @@ export interface SvgContextOptions {
 	shadow?: CanvasContext | null;
 }
 
+/** Raw pixels waiting for {@link SvgContext.encodePending} that make replay stop for it (256 MB as RGBA). */
+const ENCODE_PENDING_PIXELS = 64 * 1024 * 1024;
+/** Most raw pixels held: a single record or a nested metafile cannot stop in between (1.5 GB). */
+const MAX_PENDING_PIXELS = 384 * 1024 * 1024;
+
 interface PendingImage {
 	node: SvgNode;
 	payload: ImagePayload;
@@ -513,7 +521,11 @@ export class SvgContext {
 	private readonly defKeys = new Map<string, string>();
 	private readonly body: SvgNode[] = [];
 	private group: { node: SvgNode; clipId: string } | null = null;
-	private readonly images: PendingImage[] = [];
+	private images: PendingImage[] = [];
+	/** Addresses of the payloads encoded so far (one payload can fill several nodes). */
+	private readonly encoded = new WeakMap<ImagePayload, string>();
+	/** Pixels of the raw payloads in {@link images}. */
+	private pendingPixels = 0;
 
 	constructor(width: number, height: number, options: SvgContextOptions = {}) {
 		this.canvas = { width, height, svgContext: this };
@@ -1062,6 +1074,17 @@ export class SvgContext {
 			attrs.style = 'image-rendering:pixelated';
 		}
 		const node: SvgNode = { tag: 'image', attrs };
+		if (payload.kind === 'rgba') {
+			const pixels = payload.width * payload.height;
+			if (this.pendingPixels + pixels > MAX_PENDING_PIXELS) {
+				console.warn('[emf-converter] One record draws more pixels than SVG output can hold; a part is left out.');
+				return node;
+			}
+			this.pendingPixels += pixels;
+			if (this.pendingPixels > ENCODE_PENDING_PIXELS) {
+				requestPause();
+			}
+		}
 		this.images.push({ node, payload });
 		return node;
 	}
@@ -1495,7 +1518,10 @@ export class SvgContext {
 
 	getImageData(x: number, y: number, w: number, h: number): ImageData {
 		if (this.shadow) {
-			return canvasGetImageData(this.shadow, x, y, w, h);
+			const image = canvasGetImageData(this.shadow, x, y, w, h);
+			// The read made the canvas draw all it had put off.
+			checkBudget();
+			return image;
 		}
 		return createImageDataCompat(new Uint8ClampedArray(Math.max(0, w * h * 4)), w, h);
 	}
@@ -1652,19 +1678,32 @@ export class SvgContext {
 	// ---- finalisation ------------------------------------------------------
 
 	/**
+	 * Encodes the raster payloads recorded so far and lets go of their pixels.
+	 * Replay stops for this when many have piled up (see {@link requestPause}).
+	 */
+	async encodePending(budget?: Budget | null): Promise<void> {
+		const images = this.images.reverse();
+		this.images = [];
+		this.pendingPixels = 0;
+		// Taken off the list one by one, so that each payload is free once encoded.
+		for (let image = images.pop(); image; image = images.pop()) {
+			const { node, payload } = image;
+			let url = this.encoded.get(payload);
+			if (url === undefined) {
+				budget?.check();
+				url = await payloadToUrl(payload);
+				this.encoded.set(payload, url);
+			}
+			node.attrs.href = url;
+		}
+	}
+
+	/**
 	 * Encodes every pending raster payload and returns the finished `<svg>`
 	 * tree. Call once, after replay (and deferred images) are complete.
 	 */
-	async toTree(options: { includeSize?: boolean } = {}): Promise<SvgNode> {
-		const cache = new Map<ImagePayload, string>();
-		for (const img of this.images) {
-			let url = cache.get(img.payload);
-			if (url === undefined) {
-				url = await payloadToUrl(img.payload);
-				cache.set(img.payload, url);
-			}
-			img.node.attrs.href = url;
-		}
+	async toTree(options: { includeSize?: boolean; budget?: Budget | null } = {}): Promise<SvgNode> {
+		await this.encodePending(options.budget);
 		const { width, height } = this.canvas;
 		const attrs: SvgNode['attrs'] = { xmlns: 'http://www.w3.org/2000/svg' };
 		if (options.includeSize ?? true) {

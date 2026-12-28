@@ -35,6 +35,7 @@
  * @module emf-plus-draw-image
  */
 
+import { describeClip } from './drawing-poll';
 import { canvasDrawImage, canvasPutImageData, createImageDataCompat, createTempCanvas } from './emf-canvas-helpers';
 import { decodeBmpFile, payloadSize, sniffImageMime } from './emf-image-payload';
 import { mulMatrix } from './emf-plus-brush-gradient';
@@ -308,6 +309,7 @@ function drawNestedMetafile(
 		ctx.setTransform(toCanvas[0], toCanvas[1], toCanvas[2], toCanvas[3], toCanvas[4], toCanvas[5]);
 		ctx.beginPath();
 		ctx.rect(srcX, srcY, srcW, srcH);
+		describeClip(ctx, [{ op: 'rect', x: srcX, y: srcY, w: srcW, h: srcH }]);
 		ctx.clip();
 		deferred = nestedReplayer(bytes, ctx, size.w, size.h, toCanvas, {
 			textureCache: caches?.textures,

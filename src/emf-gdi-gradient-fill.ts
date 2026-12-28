@@ -30,6 +30,7 @@
  * @module emf-gdi-gradient-fill
  */
 
+import { checkBudget } from './abort-budget';
 import { createImageDataCompat } from './emf-canvas-helpers';
 import { EMR_GRADIENTFILL } from './emf-constants';
 import { fixPoint } from './emf-gdi-raster-shapes';
@@ -68,13 +69,19 @@ export function rectGradientLevel(c0: number, c1: number, i: number, n: number):
 	return Math.floor((c0 * 65536 + step * i) / 65536) >> 8;
 }
 
+/** Rows scanned above a patch for a triangle's topmost scanline, which starts half a unit lower than the others. */
+const TOP_SEARCH = 4096;
+
 /**
  * Paints the triangle `v` (device FIX) into `patch` (see the module doc):
  * each scanline from the exact plane value at its first pixel (plus half a
  * unit below the top scanline), stepped across in 16.16.
  */
 export function paintTriangle(v: readonly Vertex[], patch: Patch): void {
-	const spans = fillPolygonSpans([v.flatMap((p) => [p.x, p.y])], false);
+	// Only the patch's rows are needed, and some above them to find the topmost scanline.
+	const from = patch.y - TOP_SEARCH;
+	const clip = { x0: -Infinity, y0: from, x1: Infinity, y1: patch.y + patch.h };
+	const spans = fillPolygonSpans([v.flatMap((p) => [p.x, p.y])], false, undefined, clip);
 	if (spans.length === 0) {
 		return;
 	}
@@ -87,7 +94,7 @@ export function paintTriangle(v: readonly Vertex[], patch: Patch): void {
 	const dy = [0, 1, 2].map((k) => ((c.c[k] - a.c[k]) * (b.x - a.x) - (b.c[k] - a.c[k]) * (c.x - a.x)) / det);
 	const stepX = dx.map((d) => Math.floor(d * 65536));
 	const d = spans.data;
-	const top = d[0];
+	const top = Math.min(...v.map((p) => p.y)) >= from * 16 || d[0] > from ? d[0] : -Infinity;
 	for (let s = 0; s < spans.length * 3; s += 3) {
 		const y = d[s];
 		const xs = d[s + 1];
@@ -199,10 +206,20 @@ export function handleEmfGdiGradientFillRecord(rCtx: EmfGdiReplayCtx, recType: n
 		return true;
 	}
 	const { ctx } = rCtx;
+	// The antialiased edge of a clip blends again with each patch, so under a clip every shape keeps its own.
+	const mayShare = !rCtx.clipRegion && !rCtx.metaRegion;
 	if (rec.mode === GRADIENT_FILL_RECT_H || rec.mode === GRADIENT_FILL_RECT_V) {
 		const vertical = rec.mode === GRADIENT_FILL_RECT_V;
 		const vector = isSvgContext(ctx) && rCtx.gdiAntialias !== false;
+		// One patch per rectangle, unless they cover the canvas again and again.
+		const canvas = { x: 0, y: 0, w: rCtx.canvasW, h: rCtx.canvasH };
+		const covered = vector ? 0 : rec.mesh.reduce((sum, [i, j]) => {
+			const r = rectOf(rec.vertices[i], rec.vertices[j], vertical);
+			return sum + Math.max(0, Math.min(r.r, canvas.w) - Math.max(r.l, 0)) * Math.max(0, Math.min(r.b, canvas.h) - Math.max(r.t, 0));
+		}, 0);
+		const shared = mayShare && covered > SHARED_RECT_FACTOR * canvas.w * canvas.h ? emptyPatch(canvas) : null;
 		for (const [i, j] of rec.mesh) {
+			checkBudget();
 			const r = rectOf(rec.vertices[i], rec.vertices[j], vertical);
 			const w = r.r - r.l;
 			const h = r.b - r.t;
@@ -230,7 +247,7 @@ export function handleEmfGdiGradientFillRecord(rCtx: EmfGdiReplayCtx, recType: n
 			if (px1 <= px0 || py1 <= py0) {
 				continue;
 			}
-			const patch: Patch = { x: px0, y: py0, w: px1 - px0, h: py1 - py0, rgb: new Int32Array((px1 - px0) * (py1 - py0)) };
+			const patch = shared ?? { x: px0, y: py0, w: px1 - px0, h: py1 - py0, rgb: new Int32Array((px1 - px0) * (py1 - py0)) };
 			const n = vertical ? h : w;
 			const along: number[] = [];
 			for (let pos = vertical ? py0 - r.t : px0 - r.l; pos < (vertical ? py1 - r.t : px1 - r.l); pos++) {
@@ -240,31 +257,62 @@ export function handleEmfGdiGradientFillRecord(rCtx: EmfGdiReplayCtx, recType: n
 				}
 				along.push(rgb);
 			}
-			for (let y = 0; y < patch.h; y++) {
-				for (let x = 0; x < patch.w; x++) {
-					patch.rgb[y * patch.w + x] = along[vertical ? y : x];
+			for (let y = py0; y < py1; y++) {
+				const row = (y - patch.y) * patch.w - patch.x;
+				for (let x = px0; x < px1; x++) {
+					patch.rgb[row + x] = along[vertical ? y - py0 : x - px0];
 				}
 			}
-			drawPatch(rCtx, patch);
+			if (!shared) {
+				drawPatch(rCtx, patch);
+			}
+		}
+		if (shared) {
+			drawPatch(rCtx, shared);
 		}
 		return true;
 	}
 	if (rec.mode === GRADIENT_FILL_TRIANGLE) {
-		for (const idx of rec.mesh) {
-			const tri = idx.map((i) => rec.vertices[i]);
-			const xs = tri.map((p) => p.x / 16);
-			const ys = tri.map((p) => p.y / 16);
-			const x0 = Math.max(0, Math.floor(Math.min(...xs)) - 1);
-			const y0 = Math.max(0, Math.floor(Math.min(...ys)) - 1);
-			const x1 = Math.min(rCtx.canvasW, Math.ceil(Math.max(...xs)) + 1);
-			const y1 = Math.min(rCtx.canvasH, Math.ceil(Math.max(...ys)) + 1);
-			if (x1 <= x0 || y1 <= y0) {
-				continue;
+		const boxes = rec.mesh.map((idx) => triangleBox(rCtx, idx.map((i) => rec.vertices[i])));
+		// One patch per triangle, unless they overlap so much that one for the whole canvas is less work.
+		const pixels = boxes.reduce((sum, box) => sum + box.w * box.h, 0);
+		const canvas = { x: 0, y: 0, w: rCtx.canvasW, h: rCtx.canvasH };
+		const shared = mayShare && pixels > SHARED_PATCH_FACTOR * canvas.w * canvas.h ? emptyPatch(canvas) : null;
+		rec.mesh.forEach((idx, i) => {
+			checkBudget();
+			const box = boxes[i];
+			if (box.w === 0 || box.h === 0) {
+				return;
 			}
-			const patch: Patch = { x: x0, y: y0, w: x1 - x0, h: y1 - y0, rgb: new Int32Array((x1 - x0) * (y1 - y0)).fill(-1) };
-			paintTriangle(tri, patch);
-			drawPatch(rCtx, patch);
+			const patch = shared ?? emptyPatch(box);
+			paintTriangle(idx.map((j) => rec.vertices[j]), patch);
+			if (!shared) {
+				drawPatch(rCtx, patch);
+			}
+		});
+		if (shared) {
+			drawPatch(rCtx, shared);
 		}
 	}
 	return true;
+}
+
+/** A mesh whose triangles' boxes add up to more than this many canvases is painted as one patch. */
+const SHARED_PATCH_FACTOR = 4;
+/** The same for a mesh of rectangles. */
+const SHARED_RECT_FACTOR = 16;
+
+/** The box of a triangle's pixels on the canvas (empty when it is off it). */
+function triangleBox(rCtx: EmfGdiReplayCtx, tri: readonly Vertex[]): Omit<Patch, 'rgb'> {
+	const xs = tri.map((p) => p.x / 16);
+	const ys = tri.map((p) => p.y / 16);
+	const x = Math.max(0, Math.floor(Math.min(...xs)) - 1);
+	const y = Math.max(0, Math.floor(Math.min(...ys)) - 1);
+	const w = Math.max(0, Math.min(rCtx.canvasW, Math.ceil(Math.max(...xs)) + 1) - x);
+	const h = Math.max(0, Math.min(rCtx.canvasH, Math.ceil(Math.max(...ys)) + 1) - y);
+	return { x, y, w, h };
+}
+
+function emptyPatch(box: Omit<Patch, 'rgb'>): Patch {
+	return { ...box, rgb: new Int32Array(box.w * box.h).fill(-1) };
 }

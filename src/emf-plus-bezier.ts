@@ -1,5 +1,34 @@
+import { checkBudget } from './abort-budget';
+
 /** Fixed-point GDI+ curve conversion, shared by strokes and brush boundaries. */
 const f32 = Math.fround;
+
+/** The most points the curves of one shape become; more need more memory than a drawing should. */
+export const MAX_CURVE_POINTS = 4 * 1024 * 1024;
+
+class TooManyPoints extends RangeError {}
+
+/** True, with a warning, when `error` says that a shape's curves have too many points: it is then left out. */
+export function isTooLargeShape(error: unknown): boolean {
+	const tooLarge = error instanceof TooManyPoints;
+	if (tooLarge) {
+		console.warn('[emf-converter] A shape whose curves have too many points is left out.');
+	}
+	return tooLarge;
+}
+
+/**
+ * Adds the `more` points a curve became to the `points` its shape has, or
+ * throws when they are too many ({@link isTooLargeShape}). Stops the work
+ * when the conversion's time is up.
+ */
+export function countCurvePoints(points: number, more: number): number {
+	checkBudget();
+	if (points + more > MAX_CURVE_POINTS) {
+		throw new TooManyPoints('The curves of one shape have too many points');
+	}
+	return points + more;
+}
 
 /**
  * GDI+'s float to 28.4 conversion of a device coordinate

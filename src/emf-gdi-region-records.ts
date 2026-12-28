@@ -24,14 +24,19 @@
  * @module emf-gdi-region-records
  */
 
+import { checkBudget } from './abort-budget';
 import { getStockObject } from './emf-canvas-helpers';
 import { EMR_FILLRGN, EMR_FRAMERGN, EMR_INVERTRGN, EMR_PAINTRGN, STOCK_OBJECT_BASE } from './emf-constants';
 import { gmh, gmw, gmx, gmy, hasWorldRotation } from './emf-gdi-coord';
 import { resolveColorRef } from './emf-gdi-palette';
 import { paintSpansDeferred } from './emf-gdi-raster-paint';
 import { brushPaint, fixPoint } from './emf-gdi-raster-shapes';
+import { drawBox } from './emf-rop2-exact';
 import type { EmfGdiReplayCtx, GdiBrush } from './emf-types';
-import { fillPolygonSpans, SpanList } from './gdi-raster';
+import { fillPolygonSpans, SpanList, type DeviceBox } from './gdi-raster';
+
+/** The thickest frame drawn, and the pixels of its region kept around the canvas for it. */
+const MAX_FRAME = 2048;
 
 /** `R2_NOT`: inverts the destination. */
 const R2_NOT = 6;
@@ -57,22 +62,22 @@ export function readRegionRects(view: DataView, rgnOff: number, cbRgnData: numbe
 	return rects;
 }
 
-/** The device pixels of a logical region, as spans (see the module doc). */
-export function regionSpans(rCtx: EmfGdiReplayCtx, rects: ReadonlyArray<[number, number, number, number]>): SpanList {
-	const spans = new SpanList();
+/** The device pixels of a logical region in `clip` (as far as drawing needs it by default), as spans (see the module doc). */
+export function regionSpans(rCtx: EmfGdiReplayCtx, rects: ReadonlyArray<[number, number, number, number]>, clip = drawBox(rCtx.ctx), spans: SpanList = new SpanList()): SpanList {
 	if (hasWorldRotation(rCtx)) {
 		const polys = rects.map(([l, t, r, b]) => [...fixPoint(rCtx, l, t), ...fixPoint(rCtx, r, t), ...fixPoint(rCtx, r, b), ...fixPoint(rCtx, l, b)]);
 		// Rectangles are disjoint: ALTERNATE never cancels an overlap.
-		return fillPolygonSpans(polys, true, spans);
+		return fillPolygonSpans(polys, true, spans, clip);
 	}
 	for (const [l, t, r, b] of rects) {
 		const x0 = Math.round(gmx(rCtx, l));
 		const x1 = Math.round(gmx(rCtx, r));
 		const y0 = Math.round(gmy(rCtx, t));
 		const y1 = Math.round(gmy(rCtx, b));
-		const left = Math.min(x0, x1);
-		const right = Math.max(x0, x1);
-		for (let y = Math.min(y0, y1); y < Math.max(y0, y1); y++) {
+		const left = Math.max(Math.min(x0, x1), clip?.x0 ?? -Infinity);
+		const right = Math.min(Math.max(x0, x1), clip?.x1 ?? Infinity);
+		checkBudget();
+		for (let y = Math.max(Math.min(y0, y1), clip?.y0 ?? -Infinity); y < Math.min(Math.max(y0, y1), clip?.y1 ?? Infinity); y++) {
 			spans.add(y, left, right);
 		}
 	}
@@ -82,47 +87,34 @@ export function regionSpans(rCtx: EmfGdiReplayCtx, rects: ReadonlyArray<[number,
 /**
  * The border of the region `spans` covers: its pixels with a pixel outside
  * the region at most `w` columns and `h` rows away (the region minus its
- * erosion by a (2w + 1) x (2h + 1) box).
+ * erosion by a (2w + 1) x (2h + 1) box). Only what lies in `clip` counts.
  */
-export function frameSpans(spans: SpanList, w: number, h: number): SpanList {
+export function frameSpans(spans: SpanList, w: number, h: number, clip?: DeviceBox): SpanList {
 	const out = new SpanList();
 	const b = spans.bounds();
 	if (!b) {
 		return out;
 	}
-	const W = b.x1 - b.x0;
+	if (clip) {
+		b.x0 = Math.max(b.x0, clip.x0);
+		b.x1 = Math.min(b.x1, clip.x1);
+	}
+	const W = Math.max(0, b.x1 - b.x0);
 	const H = b.y1 - b.y0;
 	const mask = new Uint8Array(W * H);
 	const d = spans.data;
 	for (let i = 0; i < spans.length * 3; i += 3) {
-		mask.fill(1, (d[i] - b.y0) * W + d[i + 1] - b.x0, (d[i] - b.y0) * W + d[i + 2] - b.x0);
+		const row = (d[i] - b.y0) * W;
+		mask.fill(1, row + Math.max(0, d[i + 1] - b.x0), row + Math.max(0, Math.min(W, d[i + 2] - b.x0)));
 	}
 	// Erode by the (2w + 1) x (2h + 1) box, one axis at a time: a pixel
 	// survives when every pixel within w columns and h rows is inside.
-	const horiz = new Uint8Array(W * H);
-	for (let y = 0; y < H; y++) {
-		for (let x = 0; x < W; x++) {
-			let all = 1;
-			for (let k = -w; k <= w && all; k++) {
-				const xx = x + k;
-				all = xx >= 0 && xx < W ? mask[y * W + xx] : 0;
-			}
-			horiz[y * W + x] = all;
-		}
-	}
-	const kept = (x: number, y: number): boolean => {
-		for (let k = -h; k <= h; k++) {
-			const yy = y + k;
-			if (yy < 0 || yy >= H || !horiz[yy * W + x]) {
-				return false;
-			}
-		}
-		return true;
-	};
+	checkBudget();
+	const kept = eroded(eroded(mask, H, W, W, 1, w), W, H, 1, W, h);
 	for (let y = 0; y < H; y++) {
 		let run = -1;
 		for (let x = 0; x <= W; x++) {
-			const edge = x < W && mask[y * W + x] === 1 && !kept(x, y);
+			const edge = x < W && mask[y * W + x] === 1 && kept[y * W + x] === 0;
 			if (edge && run < 0) {
 				run = x;
 			} else if (!edge && run >= 0) {
@@ -134,14 +126,37 @@ export function frameSpans(spans: SpanList, w: number, h: number): SpanList {
 	return out;
 }
 
+/**
+ * `mask` without the pixels at most `reach` steps from an unset one, or from
+ * the mask's end, along one axis: `lines` runs of `n` pixels, `lineStep`
+ * apart, whose pixels are `step` apart.
+ */
+function eroded(mask: Uint8Array, lines: number, n: number, lineStep: number, step: number, reach: number): Uint8Array {
+	const out = new Uint8Array(mask.length);
+	for (let l = 0; l < lines; l++) {
+		let run = 0;
+		for (let i = 0; i <= n; i++) {
+			if (i < n && mask[l * lineStep + i * step] === 1) {
+				run++;
+				continue;
+			}
+			for (let k = i - run + reach; k < i - reach; k++) {
+				out[l * lineStep + k * step] = 1;
+			}
+			run = 0;
+		}
+	}
+	return out;
+}
+
 /** The brush object `ihBrush` names (a stock brush included), or `null`. */
 function brushObject(rCtx: EmfGdiReplayCtx, ihBrush: number): GdiBrush | null {
 	const obj = ihBrush >= STOCK_OBJECT_BASE ? getStockObject(ihBrush - STOCK_OBJECT_BASE) : (rCtx.objectTable.get(ihBrush) ?? null);
 	return obj && obj.kind === 'brush' ? obj : null;
 }
 
-/** Paints `spans` with `brush` (or the selected brush when `null`) through the DC's ROP2 mode. */
-function paintWithBrush(rCtx: EmfGdiReplayCtx, spans: SpanList, brush: GdiBrush | null): void {
+/** Paints the spans `scan` adds to the list with `brush` (or the selected brush when `null`) through the DC's ROP2 mode. */
+function paintWithBrush(rCtx: EmfGdiReplayCtx, scan: (into: SpanList) => SpanList, brush: GdiBrush | null): void {
 	const { state } = rCtx;
 	const saved = { style: state.brushStyle, color: state.brushColor, pattern: state.brushPattern };
 	if (brush) {
@@ -152,7 +167,8 @@ function paintWithBrush(rCtx: EmfGdiReplayCtx, spans: SpanList, brush: GdiBrush 
 	try {
 		const paint = brushPaint(rCtx);
 		if (paint) {
-			paintSpansDeferred(rCtx, spans, paint, state.rop2);
+			const draw = (spans: SpanList) => paintSpansDeferred(rCtx, spans, paint, state.rop2);
+			draw(scan(new SpanList(draw)));
 		}
 	} finally {
 		state.brushStyle = saved.style;
@@ -171,7 +187,8 @@ export function handleEmfGdiRegionRecord(rCtx: EmfGdiReplayCtx, recType: number,
 				const cb = view.getUint32(dataOff + 16, true);
 				const brush = brushObject(rCtx, view.getUint32(dataOff + 20, true));
 				if (brush) {
-					paintWithBrush(rCtx, regionSpans(rCtx, readRegionRects(view, dataOff + 24, cb)), brush);
+					const rects = readRegionRects(view, dataOff + 24, cb);
+					paintWithBrush(rCtx, (into) => regionSpans(rCtx, rects, drawBox(rCtx.ctx), into), brush);
 				}
 			}
 			return true;
@@ -181,11 +198,12 @@ export function handleEmfGdiRegionRecord(rCtx: EmfGdiReplayCtx, recType: number,
 			if (recSize >= 40) {
 				const cb = view.getUint32(dataOff + 16, true);
 				const brush = brushObject(rCtx, view.getUint32(dataOff + 20, true));
-				const w = Math.round(Math.abs(gmw(rCtx, view.getInt32(dataOff + 24, true))));
-				const h = Math.round(Math.abs(gmh(rCtx, view.getInt32(dataOff + 28, true))));
+				const w = Math.min(MAX_FRAME - 1, Math.round(Math.abs(gmw(rCtx, view.getInt32(dataOff + 24, true)))));
+				const h = Math.min(MAX_FRAME - 1, Math.round(Math.abs(gmh(rCtx, view.getInt32(dataOff + 28, true)))));
 				if (brush) {
-					const spans = regionSpans(rCtx, readRegionRects(view, dataOff + 32, cb));
-					paintWithBrush(rCtx, frameSpans(spans, w, h), brush);
+					const clip = drawBox(rCtx.ctx, MAX_FRAME);
+					const spans = regionSpans(rCtx, readRegionRects(view, dataOff + 32, cb), clip);
+					paintWithBrush(rCtx, () => frameSpans(spans, w, h, clip), brush);
 				}
 			}
 			return true;
@@ -195,11 +213,13 @@ export function handleEmfGdiRegionRecord(rCtx: EmfGdiReplayCtx, recType: number,
 			// Bounds, cbRgnData, RgnData.
 			if (recSize >= 24) {
 				const cb = view.getUint32(dataOff + 16, true);
-				const spans = regionSpans(rCtx, readRegionRects(view, dataOff + 20, cb));
+				const rects = readRegionRects(view, dataOff + 20, cb);
+				const scan = (into: SpanList) => regionSpans(rCtx, rects, drawBox(rCtx.ctx), into);
 				if (recType === EMR_INVERTRGN) {
-					paintSpansDeferred(rCtx, spans, { kind: 'solid', rgb: 0 }, R2_NOT);
+					const invert = (spans: SpanList) => paintSpansDeferred(rCtx, spans, { kind: 'solid', rgb: 0 }, R2_NOT);
+					invert(scan(new SpanList(invert)));
 				} else {
-					paintWithBrush(rCtx, spans, null);
+					paintWithBrush(rCtx, scan, null);
 				}
 			}
 			return true;

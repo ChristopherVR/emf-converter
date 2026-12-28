@@ -56,6 +56,7 @@ import {
 } from './emf-plus-raster';
 import { applyPlusWorldTransform, brushPaint, plusPageToDeviceMatrix, plusWorldMatrix } from './emf-plus-state-handlers';
 import { DashExpansionLimit } from './dash-work';
+import { isTooLargeShape } from './emf-plus-bezier';
 import { clipStraightDash } from './emf-plus-viewport-dash';
 import { customCapGeometry } from './emf-plus-custom-cap';
 import { nominalLineCoverage, recordNominalFigures, type NominalFigure } from './emf-plus-nominal-line';
@@ -445,8 +446,8 @@ function strokeGdiplus(
 	let figures: DeviceFigure[];
 	try {
 		figures = recordDeviceFigures(buildPath, frame.record);
-	} catch {
-		return false;
+	} catch (error) {
+		return isTooLargeShape(error);
 	}
 	if (closedFigure) {
 		figures = figures.map((f) => ({ ...f, closed: true }));
@@ -561,8 +562,8 @@ function strokeNominal(
 	let figures: NominalFigure[];
 	try {
 		figures = recordNominalFigures(buildPath, device);
-	} catch {
-		return false;
+	} catch (error) {
+		return isTooLargeShape(error);
 	}
 	if (closedFigure) {
 		figures = figures.map((f) => ({ ...f, closed: true }));

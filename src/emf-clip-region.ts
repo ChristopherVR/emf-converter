@@ -40,6 +40,8 @@ import {
 	scanlineCombineRegions,
 	type ClipDomain,
 } from './emf-clip-scanline';
+import { checkBudget, checkBudgetAt } from './abort-budget';
+import { describeClip } from './drawing-poll';
 import type { CanvasContext } from './emf-types';
 
 export type { ClipDomain } from './emf-clip-scanline';
@@ -474,7 +476,9 @@ export function combineClipRegions(
 
 /** Replay recorded path commands onto a canvas context (no beginPath). */
 export function replayClipCmds(ctx: CanvasContext, cmds: ClipPathCmd[]): void {
+	let round = 0;
 	for (const c of cmds) {
+		checkBudgetAt(round++);
 		switch (c.op) {
 			case 'rect':
 				ctx.rect(c.x, c.y, c.w, c.h);
@@ -507,8 +511,10 @@ export function replayClipCmds(ctx: CanvasContext, cmds: ClipPathCmd[]): void {
  */
 export function applyClipShapes(ctx: CanvasContext, shapes: ClipShape[]): void {
 	for (const s of shapes) {
+		checkBudget();
 		ctx.beginPath();
 		replayClipCmds(ctx, s.cmds);
+		describeClip(ctx, s.cmds);
 		try {
 			ctx.clip(s.fillRule);
 		} catch {

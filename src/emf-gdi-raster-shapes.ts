@@ -26,7 +26,9 @@
 import { hatchBit, realizeBrush } from './emf-gdi-brush-pattern';
 import { gdiDeviceMatrix } from './emf-gdi-coord';
 import { paintSpansDeferred, type RasterPaint } from './emf-gdi-raster-paint';
+import { drawBox } from './emf-rop2-exact';
 import type { EmfGdiReplayCtx } from './emf-types';
+import { limitFix } from './read-float';
 import {
 	arcBeziers,
 	cosmeticStyle,
@@ -66,9 +68,9 @@ export function fixPoint(rCtx: EmfGdiReplayCtx, x: number, y: number): [number, 
 		// GM_COMPATIBLE (every WMF): points land on whole device pixels.
 		const ux = 16 * whole[0];
 		const uy = 16 * whole[1];
-		return [Math.round(Math.floor(fx / ux + 0.5) * ux), Math.round(Math.floor(fy / uy + 0.5) * uy)];
+		return [limitFix(Math.round(Math.floor(fx / ux + 0.5) * ux)), limitFix(Math.round(Math.floor(fy / uy + 0.5) * uy))];
 	}
-	return [fx, fy];
+	return [limitFix(fx), limitFix(fy)];
 }
 
 /** The device parallelogram of the inclusive logical box `l, t, r, b`. */
@@ -593,6 +595,12 @@ export function layoutRasterPath(rCtx: EmfGdiReplayCtx, path: GdiRasterPath, box
 	return reflected;
 }
 
+/** Fills `path` with `paint` through the active `SetROP2` mode, as far as it can show. */
+export function paintFill(rCtx: EmfGdiReplayCtx, path: GdiRasterPath, winding: boolean, paint: RasterPaint): void {
+	const draw = (spans: SpanList) => paintSpansDeferred(rCtx, spans, paint, rCtx.state.rop2);
+	draw(fillPathSpans(path, winding, drawBox(rCtx.ctx), new SpanList(draw)));
+}
+
 /**
  * Fills and/or strokes `path` with the current brush and pen, exactly as
  * GDI rasterises it, then combines through the active `SetROP2` mode. The
@@ -611,8 +619,7 @@ export function paintRasterPath(rCtx: EmfGdiReplayCtx, path: GdiRasterPath, opts
 		if (paint) {
 			filled = true;
 			const fillPath = opts.fillPath ? layoutRasterPath(rCtx, opts.fillPath, opts.rectangle || opts.roundPen) : path;
-			const spans = fillPathSpans(fillPath, !!opts.winding);
-			paintSpansDeferred(rCtx, spans, paint, state.rop2);
+			paintFill(rCtx, fillPath, !!opts.winding, paint);
 		}
 	}
 	if (!opts.stroke || state.penStyle === PS_NULL) {
@@ -628,17 +635,39 @@ export function paintRasterPath(rCtx: EmfGdiReplayCtx, path: GdiRasterPath, opts
 			widenOpts.clip = { minX: 0, minY: 0, maxX: canvas.width * 16, maxY: canvas.height * 16 };
 		}
 		const polys = widenPath(filled ? withoutCurveTangents(path) : path, widenOpts);
-		paintSpansDeferred(rCtx, fillPolygonSpans(polys, true), { kind: 'solid', rgb: rgbOf(state.penColor) }, state.rop2);
+		const pen: RasterPaint = { kind: 'solid', rgb: rgbOf(state.penColor) };
+		const draw = (spans: SpanList) => paintSpansDeferred(rCtx, spans, pen, state.rop2);
+		draw(fillPolygonSpans(polys, true, new SpanList(draw), drawBox(ctx)));
 		return true;
 	}
 	const pattern = cosmeticStyle(state.penFlags ?? state.penStyle, state.penUserStyle);
-	const on = new SpanList();
 	const gapsBk = pattern !== null && state.bkMode === 2 && styleGapsUseBackground(state.penFlags ?? state.penStyle);
-	const off = gapsBk ? new SpanList() : null;
-	strokeCosmetic(path, on, off, pattern, opts.style ?? { pos: 0 });
+	const pen: RasterPaint = { kind: 'solid', rgb: rgbOf(state.penColor) };
+	const gap: RasterPaint = { kind: 'solid', rgb: rgbOf(state.bkColor) };
+	const paintOn = (spans: SpanList) => paintSpansDeferred(rCtx, spans, pen, state.rop2);
+	const paintOff = (spans: SpanList) => paintSpansDeferred(rCtx, spans, gap, state.rop2);
+	const style = opts.style ?? { pos: 0 };
+	const start = style.pos;
+	const clip = drawBox(ctx);
+	let parts = false;
+	let on = new SpanList((spans) => {
+		if (gapsBk) {
+			parts = true;
+		} else {
+			paintOn(spans);
+		}
+	});
+	const off = gapsBk ? new SpanList(paintOff) : null;
+	strokeCosmetic(path, on, off, pattern, style, clip);
 	if (off) {
-		paintSpansDeferred(rCtx, off, { kind: 'solid', rgb: rgbOf(state.bkColor) }, state.rop2);
+		// Every gap is painted before the first dash: a line's gaps never cover the dashes of another.
+		paintOff(off);
+		if (parts) {
+			// More dashes than one list holds: they are scanned again, now that the gaps are painted.
+			on = new SpanList(paintOn);
+			strokeCosmetic(path, on, null, pattern, { pos: start }, clip);
+		}
 	}
-	paintSpansDeferred(rCtx, on, { kind: 'solid', rgb: rgbOf(state.penColor) }, state.rop2);
+	paintOn(on);
 	return true;
 }

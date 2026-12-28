@@ -55,6 +55,7 @@ import {
 } from './emf-constants';
 import { evalRop3 } from './emf-rop3';
 import type { CanvasContext } from './emf-types';
+import type { DeviceBox } from './gdi-raster';
 import { canReadBack, isSvgContext } from './svg-capabilities';
 
 /** ROP3-style truth-table index (bits 16..23 convention), S-independent, per bitwise ROP2 mode. */
@@ -133,6 +134,20 @@ export function surfaceSize(ctx: CanvasContext): { w: number; h: number } | null
 	const w = canvas?.width;
 	const h = canvas?.height;
 	return typeof w === 'number' && typeof h === 'number' && w > 0 && h > 0 ? { w, h } : null;
+}
+
+/** Pixels kept around the canvas when geometry is limited to what can show ({@link drawBox}). */
+const DRAW_MARGIN = 1024;
+
+/**
+ * The pixels worth scan converting for a drawing on `ctx`: its canvas and
+ * `margin` pixels on every side. A record's coordinates can put its shape
+ * millions of pixels off the canvas; walking those takes time and memory and
+ * shows nothing. `undefined` (no limit) when the canvas size is unknown.
+ */
+export function drawBox(ctx: CanvasContext, margin = DRAW_MARGIN): DeviceBox | undefined {
+	const size = surfaceSize(ctx);
+	return size ? { x0: -margin, y0: -margin, x1: size.w + margin, y1: size.h + margin } : undefined;
 }
 
 /**

@@ -16,7 +16,7 @@
 
 import { halftoneBranch } from './emf-gdi-halftone-branch';
 import { ditherQuantize, ditherThreshold, type HalftoneDither } from './emf-gdi-halftone-dither';
-import { checkBudget } from './abort-budget';
+import { checkBudget, checkBudgetAt } from './abort-budget';
 
 /** GDI stretch modes (EMR_SETSTRETCHBLTMODE). */
 export const BLACKONWHITE = 1;
@@ -50,6 +50,10 @@ export function gdiNearest(i: number, srcLen: number, dstLen: number): number {
  * WHITEONBLACK, it also absorbs every source pixel eliminated since the
  * previous destination pixel's, i.e. the run `(c[i-1], c[i]]` (leftovers
  * after the last kept pixel are dropped, as GDI's DDA does).
+ *
+ * `size` is the length of the bitmap along the axis: the pixels a run takes
+ * from outside it all read as black, so one index, -1, stands for them.
+ * `from` and `to` limit the result to those destination pixels.
  */
 export function axisSamples(
 	srcStart: number,
@@ -57,18 +61,28 @@ export function axisSamples(
 	dstLen: number,
 	reverse: boolean,
 	combine: boolean,
+	size = Infinity,
+	from = 0,
+	to = dstLen,
 ): number[][] {
 	const out: number[][] = [];
 	const at = (k: number): number => (reverse ? srcStart + srcLen - 1 - k : srcStart + k);
 	if (dstLen <= 0 || srcLen <= 0) {
 		return out;
 	}
-	let prev = -1;
-	for (let i = 0; i < dstLen; i++) {
+	// The part of the source run that lies in the bitmap.
+	const lowest = size === Infinity ? 0 : reverse ? srcStart + srcLen - size : -srcStart;
+	const highest = size === Infinity ? srcLen - 1 : reverse ? srcStart + srcLen - 1 : size - 1 - srcStart;
+	let prev = from > 0 ? gdiNearest(from - 1, srcLen, dstLen) : -1;
+	for (let i = from; i < to; i++) {
+		checkBudgetAt(i);
 		const c = gdiNearest(i, srcLen, dstLen);
 		const run: number[] = [];
-		const from = combine && dstLen < srcLen ? prev + 1 : c;
-		for (let k = from; k <= c; k++) {
+		const first = combine && dstLen < srcLen ? prev + 1 : c;
+		if (first <= c && (first < lowest || c > highest)) {
+			run.push(-1);
+		}
+		for (let k = Math.max(first, lowest); k <= Math.min(c, highest); k++) {
 			run.push(at(k));
 		}
 		out.push(run);
@@ -80,7 +94,8 @@ export function axisSamples(
 /**
  * Stretches the source rect (`sx`,`sy`,`sw`,`sh`, negative extents mirror)
  * of `src` onto a `dw` x `dh` destination (negative extents mirror), using
- * GDI's rules for `mode`. Pixels outside `src` read as black.
+ * GDI's rules for `mode`. Pixels outside `src` read as black. With `part`
+ * the result is only that rectangle of the destination.
  */
 export function stretchGdi(
 	src: Pixels,
@@ -91,14 +106,16 @@ export function stretchGdi(
 	dw: number,
 	dh: number,
 	mode: number,
+	part?: { x: number; y: number; w: number; h: number },
 ): Pixels {
-	const W = Math.max(0, Math.round(Math.abs(dw)));
-	const H = Math.max(0, Math.round(Math.abs(dh)));
+	const fullW = Math.max(0, Math.round(Math.abs(dw)));
+	const fullH = Math.max(0, Math.round(Math.abs(dh)));
+	const { x: partX, y: partY, w: W, h: H } = part ?? { x: 0, y: 0, w: fullW, h: fullH };
 	const flipX = dw < 0 !== sw < 0;
 	const flipY = dh < 0 !== sh < 0;
 	const combine = mode === BLACKONWHITE || mode === WHITEONBLACK;
-	const cols = axisSamples(Math.round(Math.min(sx, sx + sw)), Math.round(Math.abs(sw)), W, flipX, combine);
-	const rows = axisSamples(Math.round(Math.min(sy, sy + sh)), Math.round(Math.abs(sh)), H, flipY, combine);
+	const cols = axisSamples(Math.round(Math.min(sx, sx + sw)), Math.round(Math.abs(sw)), fullW, flipX, combine, src.width, partX, partX + W);
+	const rows = axisSamples(Math.round(Math.min(sy, sy + sh)), Math.round(Math.abs(sh)), fullH, flipY, combine, src.height, partY, partY + H);
 	const data = new Uint8ClampedArray(W * H * 4);
 	const s = src.data;
 	const read = (x: number, y: number): number => {
@@ -356,6 +373,7 @@ function ditherPixels(
 	phaseY?: ArrayLike<number>,
 ): void {
 	for (let y = 0; y < h; y++) {
+		checkBudget();
 		const yy = phaseY ? phaseY[y] : flipY ? h - 1 - y : y;
 		for (let x = 0; x < w; x++) {
 			const xx = phaseX ? phaseX[x] : flipX ? w - 1 - x : x;
@@ -556,6 +574,7 @@ function halftoneReduceBoth(rect: Int32Array, sw: number, sh: number, dw: number
 	}
 	const avg = new Float64Array(dw * dh * 3);
 	for (let y = 0; y < dh; y++) {
+		checkBudget();
 		let total = 0;
 		for (const [, w] of rows[y]) total += w;
 		for (let x = 0; x < dw; x++) {
@@ -570,6 +589,7 @@ function halftoneReduceBoth(rect: Int32Array, sw: number, sh: number, dw: number
 		avg[(Math.max(0, Math.min(dh - 1, y)) * dw + Math.max(0, Math.min(dw - 1, x))) * 3 + c];
 	const out = new Int32Array(dw * dh * 3);
 	for (let y = 0; y < dh; y++) {
+		checkBudget();
 		for (let x = 0; x < dw; x++) {
 			for (let c = 0; c < 3; c++) {
 				const v = at(x, y, c);
@@ -593,6 +613,7 @@ function halftoneReduceOneAxis(rect: Int32Array, sw: number, sh: number, dw: num
 	// A mirrored axis that keeps its size is only reversed.
 	const reduced = new Float64Array(dw * dh * 3);
 	for (let y = 0; y < dh; y++) {
+		checkBudget();
 		for (let x = 0; x < dw; x++) {
 			const run = vertical ? taps[y] : taps[x];
 			const keep = vertical ? (flipX ? dw - 1 - x : x) : (flipY ? dh - 1 - y : y);
@@ -609,6 +630,7 @@ function halftoneReduceOneAxis(rect: Int32Array, sw: number, sh: number, dw: num
 	const at = (x: number, y: number, c: number): number =>
 		reduced[(Math.max(0, Math.min(dh - 1, y)) * dw + Math.max(0, Math.min(dw - 1, x))) * 3 + c];
 	for (let y = 0; y < dh; y++) {
+		checkBudget();
 		for (let x = 0; x < dw; x++) {
 			for (let c = 0; c < 3; c++) {
 				const v = at(x, y, c);
@@ -686,6 +708,7 @@ function halftoneFilterOneAxis(rgb: Int32Array, w: number, h: number, W: number,
 	const taps = filterAxisTaps(n, horizontal ? W : H);
 	const out = new Int32Array(W * H * 3);
 	for (let y = 0; y < H; y++) {
+		checkBudget();
 		for (let x = 0; x < W; x++) {
 			for (let c = 0; c < 3; c++) {
 				let sum = 0;
@@ -802,6 +825,7 @@ export function halftoneFilterEnlarge(rgb: Int32Array, w: number, h: number, W: 
 			const at = (x: number, y: number, c: number): number =>
 				extended[(Math.max(0, Math.min(h, y)) * w + Math.max(0, Math.min(w - 1, x))) * 3 + c];
 			for (let y = 0; y < h; y++) {
+				checkBudget();
 				for (let x = 0; x < w; x++) {
 					for (let c = 0; c < 3; c++) {
 						const v = at(x, y, c);
@@ -817,6 +841,7 @@ export function halftoneFilterEnlarge(rgb: Int32Array, w: number, h: number, W: 
 		const yt = filterAxisTaps(h, H);
 		const middle = new Int32Array(W * h * 3);
 		for (let y = 0; y < h; y++) {
+			checkBudget();
 			for (let x = 0; x < W; x++) {
 				for (let c = 0; c < 3; c++) {
 					let sum = 0;
@@ -826,6 +851,7 @@ export function halftoneFilterEnlarge(rgb: Int32Array, w: number, h: number, W: 
 			}
 		}
 		for (let y = 0; y < H; y++) {
+			checkBudget();
 			for (let x = 0; x < W; x++) {
 				for (let c = 0; c < 3; c++) {
 					let sum = 0;
@@ -863,6 +889,7 @@ export function halftoneFilterEnlarge(rgb: Int32Array, w: number, h: number, W: 
 	const at = (x: number, y: number, c: number): number =>
 		source[((y + 1) * w + Math.max(0, Math.min(w - 1, x))) * 3 + c];
 	for (let y = 0; y < rows; y++) {
+		checkBudget();
 		for (let x = 0; x < w; x++) {
 			for (let c = 0; c < 3; c++) {
 				const v = at(x, y, c);
@@ -875,6 +902,7 @@ export function halftoneFilterEnlarge(rgb: Int32Array, w: number, h: number, W: 
 	const yr = filterRuns(h, H);
 	const middle = new Int32Array(w * 3);
 	for (let y = 0; y < H; y++) {
+		checkBudget();
 		const near = yr[y].k + 1;
 		const [a, b, c, total] = yr[y].weights;
 		const before = (near - 1) * w * 3;
@@ -1000,6 +1028,7 @@ export function stretchHalftone(
 	// The source rectangle as RGB triples (outside `src`: black).
 	let rect: Int32Array = new Int32Array(SW * SH * 3);
 	for (let y = 0; y < SH; y++) {
+		checkBudget();
 		const yy = y0 + y;
 		for (let x = 0; x < SW; x++) {
 			const xx = x0 + x;
@@ -1101,6 +1130,7 @@ export function stretchHalftone(
 		if (flipX || flipY) {
 			const mirror = filtered.slice();
 			for (let y = 0; y < H; y++) {
+				checkBudget();
 				for (let x = 0; x < W; x++) {
 					const from = ((flipY ? H - 1 - y : y) * W + (flipX ? W - 1 - x : x)) * 3;
 					filtered.set(mirror.subarray(from, from + 3), (y * W + x) * 3);
@@ -1251,6 +1281,7 @@ export function stretchHalftone(
 				extension = next;
 			}
 			for (let y = 0; y < sampleH; y++) {
+				checkBudget();
 				for (let x = 0; x < sampleW; x++) {
 					for (let c = 0; c < 3; c++) {
 						const v = at(x, y, c);
@@ -1278,6 +1309,7 @@ export function stretchHalftone(
 		if (enlargeX && flipX) xt.reverse();
 		if (enlargeY && flipY) yt.reverse();
 		for (let y = 0; y < H; y++) {
+			checkBudget();
 			for (let x = 0; x < W; x++) {
 				for (let c = 0; c < 3; c++) {
 					let v = 0;
@@ -1292,6 +1324,7 @@ export function stretchHalftone(
 		const at = (x: number, y: number, c: number) =>
 			source[(Math.max(0, Math.min(H - 1, y)) * W + Math.max(0, Math.min(W - 1, x))) * 3 + c];
 		for (let y = 0; y < H; y++) {
+			checkBudget();
 			for (let x = 0; x < W; x++) {
 				for (let c = 0; c < 3; c++) {
 					const v = at(x, y, c);

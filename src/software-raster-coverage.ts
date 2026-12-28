@@ -30,6 +30,8 @@
  * @module software-raster-coverage
  */
 
+import { checkBudget, checkBudgetAt } from './abort-budget';
+
 /** A half-open integer pixel rectangle `[x0, x1) x [y0, y1)`. */
 export interface PixelRect {
 	x0: number;
@@ -266,6 +268,7 @@ export function rasterizeRings(
 			continue;
 		}
 		for (let i = 0; i < n; i++) {
+			checkBudgetAt(count);
 			const j = i + 1 < n ? i + 1 : 0;
 			clipX(r[i * 2] - bx0, r[i * 2 + 1], r[j * 2] - bx0, r[j * 2 + 1]);
 		}
@@ -289,6 +292,7 @@ export function rasterizeRings(
 	for (let bandTop = by0; bandTop < by1; bandTop += bandRows) {
 		const rows = Math.min(bandRows, by1 - bandTop);
 		for (let s = 0; s < count; s++) {
+			checkBudgetAt(s);
 			const o = s * 4;
 			const ya = segs[o + 1] - bandTop;
 			const yb = segs[o + 3] - bandTop;
@@ -301,6 +305,9 @@ export function rasterizeRings(
 			const cells = touched[row];
 			if (cells.length === 0) {
 				continue;
+			}
+			if ((row & 15) === 0) {
+				checkBudget();
 			}
 			cells.sort(byNumber);
 			const base = row * stride;

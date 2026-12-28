@@ -2,6 +2,7 @@
  * Canvas creation, styling, string reading, stock objects, and export helpers.
  */
 
+import { countPixels } from './abort-budget';
 import { invertCssColor } from './emf-color-helpers';
 import { decodeDibToImageData } from './emf-dib-decoder';
 import { realizeBrush } from './emf-gdi-brush-pattern';
@@ -25,6 +26,7 @@ import {
 	R2_WHITE,
 	R2_XORPEN,
 } from './emf-constants';
+import { encodedImageSize } from './emf-image-payload';
 import { emfLog, emfWarn } from './emf-logging';
 import { decodePng, isPng } from './png-decoder';
 import { BUNDLED_IMAGE_CODECS, decodeImageCodecFallback } from './image-codec-fallback';
@@ -272,6 +274,7 @@ export function createTempCanvas(
 	}
 	width = Math.max(1, Math.min(Math.floor(width), MAX_CANVAS_DIMENSION));
 	height = Math.max(1, Math.min(Math.floor(height), MAX_CANVAS_DIMENSION));
+	countPixels(width * height);
 	if (softwareOnly) {
 		const soft = new SoftwareRasterCanvas(width, height);
 		return { canvas: soft as unknown as AnyCanvas, ctx: soft.ctx as unknown as CanvasContext };
@@ -688,6 +691,9 @@ export type DecodedDrawable =
 	| InstanceType<NodeCanvasModule['Image']>
 	| { data: Uint8ClampedArray; width: number; height: number };
 
+/** Largest embedded image decoded (1 GB as RGBA): a few hundred bytes of PNG can state billions of pixels. */
+const MAX_IMAGE_PIXELS = 256 * 1024 * 1024;
+
 /**
  * Decodes raw image bytes (PNG/BMP/etc.) into something `ctx.drawImage` can
  * consume, using whichever canvas backend is active:
@@ -695,7 +701,8 @@ export type DecodedDrawable =
  *   the format from the bytes (no explicit MIME type needed).
  * - Otherwise: the standard `Blob` + `createImageBitmap` browser/worker path.
  *
- * Returns `null` when neither decoding path is available.
+ * Returns `null` when neither decoding path is available, or for an image
+ * whose header states more than {@link MAX_IMAGE_PIXELS}.
  *
  * @param bytes - Raw encoded image bytes.
  * @param mime  - Optional MIME type hint used only for the Blob path.
@@ -708,6 +715,11 @@ export async function decodeDeferredImageBytes(
 	// decoded here because canvas backends refuse the former and convert the latter differently.
 	const family = jpegFamily(new Uint8Array(bytes));
 	if (family === 'unsupported') return null;
+	const size = encodedImageSize(new Uint8Array(bytes));
+	if (size && size.w * size.h > MAX_IMAGE_PIXELS) {
+		console.warn(`[emf-converter] A ${size.w}x${size.h} picture is too large to decode and is left out.`);
+		return null;
+	}
 	if (usingSoftwareCanvas()) {
 		// Bundled decoders provide pixels without a native canvas backend.
 		const pixels = await decodeImageBytesBuiltIn(new Uint8Array(bytes));
@@ -799,6 +811,7 @@ export function canvasDrawImage(
  * {@link canvasDrawImage}, this is the single intentional escape hatch.
  */
 export function canvasGetImageData(ctx: CanvasContext, x: number, y: number, w: number, h: number): ImageData {
+	countPixels(w * h);
 	const get = ctx.getImageData as unknown as (x: number, y: number, w: number, h: number) => ImageData;
 	return get.call(ctx, x, y, w, h);
 }

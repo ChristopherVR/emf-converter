@@ -52,10 +52,14 @@ import {
 	handlePolyPolyline16,
 } from './emf-gdi-polypolygon-helpers';
 import { emfLog } from './emf-logging';
+import { drawBox } from './emf-rop2-exact';
 import type { CanvasContext, EmfGdiReplayCtx } from './emf-types';
 import { fillPathSpans, GdiRasterPath } from './gdi-raster';
 import { spanRects } from './emf-gdi-raster-paint';
 import { widenPath } from './gdi-raster-widen';
+
+/** Pixels of a clip path kept around the canvas: a later OffsetClipRgn can still bring those into view. */
+const CLIP_MARGIN = 16384;
 
 // ---------------------------------------------------------------------------
 // Poly records (32- and 16-bit)
@@ -433,6 +437,9 @@ function flattenBracketPath(rCtx: EmfGdiReplayCtx): void {
 	if (rCtx.inPath || !rCtx.rasterPath) {
 		return;
 	}
+	if (rCtx.rasterPath.overflow) {
+		return;
+	}
 	for (const f of rCtx.rasterPath.figures) {
 		delete f.tangents;
 		delete f.curveSegs;
@@ -458,6 +465,9 @@ function widenBracketPath(rCtx: EmfGdiReplayCtx): void {
 		? { width: 16, cap: 'round' as const, join: 'round' as const, miterLimit: state.miterLimit ?? 10 }
 		: penWidenOptions(rCtx);
 	const polys = widenPath(rCtx.rasterPath, options);
+	if (rCtx.rasterPath.overflow) {
+		return;
+	}
 	const path = new GdiRasterPath();
 	for (const poly of polys) {
 		if (poly.length < 4) {
@@ -586,7 +596,12 @@ export function handleEmfGdiPolyPathRecord(
 				emfLog(`EMR_SELECTCLIPPATH: unknown RegionMode ${clipMode}: ignored`);
 				return true;
 			}
-			const rects = spanRects(fillPathSpans(rCtx.rasterPath, state.polyFillMode === 2));
+			const spans = fillPathSpans(rCtx.rasterPath, state.polyFillMode === 2, drawBox(ctx, CLIP_MARGIN));
+			if (spans.overflow) {
+				discardPath(rCtx);
+				return true;
+			}
+			const rects = spanRects(spans);
 			const shape: ClipShape = rects.length > 0 ? rectsClipShape(rects) : emptyClipShape();
 			gdiCombineClip(rCtx, shape, op);
 			discardPath(rCtx);

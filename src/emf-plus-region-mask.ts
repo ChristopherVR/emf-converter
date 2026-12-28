@@ -13,6 +13,7 @@
  * @module emf-plus-region-mask
  */
 
+import { checkBudget } from './abort-budget';
 import { recordDeviceFigures, rasterizePlusFill, type FixFigure } from './emf-plus-raster';
 import { replayEmfPlusPath } from './emf-plus-path';
 import type { CanvasContext, EmfPlusRegionNode, TransformMatrix } from './emf-types';
@@ -55,11 +56,21 @@ function leafMask(
 		half,
 		box,
 	);
-	const out = new Uint8Array(box.w * box.h);
+	const out = new Uint8Array(coverage.buffer);
 	for (let i = 0; i < out.length; i++) {
-		out[i] = coverage[i] ? 1 : 0;
+		out[i] = out[i] ? 1 : 0;
 	}
 	return out;
+}
+
+/** How many masks evaluating `node` holds at once when it starts with the half that needs more. */
+function masksNeeded(node: EmfPlusRegionNode, depth = 0): number {
+	if (node.type !== 'combine' || depth > MAX_DEPTH) {
+		return 1;
+	}
+	const left = masksNeeded(node.left, depth + 1);
+	const right = masksNeeded(node.right, depth + 1);
+	return left === right ? left + 1 : Math.max(left, right);
 }
 
 /**
@@ -95,11 +106,16 @@ export function regionPixelMask(
 			return leafMask((c) => replayEmfPlusPath(c, path), m, path.fillRule === 'evenodd', box, half);
 		}
 		case 'combine': {
-			const a = regionPixelMask(node.left, m, box, half, depth + 1);
-			const b = a ? regionPixelMask(node.right, m, box, half, depth + 1) : null;
-			if (!a || !b) {
+			// The half that needs more masks first, so that a deep tree on a large canvas holds few at once.
+			const rightFirst = masksNeeded(node.right) > masksNeeded(node.left);
+			const one = regionPixelMask(rightFirst ? node.right : node.left, m, box, half, depth + 1);
+			const other = one ? regionPixelMask(rightFirst ? node.left : node.right, m, box, half, depth + 1) : null;
+			if (!one || !other) {
 				return null;
 			}
+			checkBudget();
+			const a = rightFirst ? other : one;
+			const b = rightFirst ? one : other;
 			const op = node.combineMode;
 			for (let i = 0; i < a.length; i++) {
 				const l = a[i];

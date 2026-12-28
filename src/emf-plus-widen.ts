@@ -41,6 +41,7 @@
  * @module emf-plus-widen
  */
 
+import { checkBudget, checkBudgetAt } from './abort-budget';
 import { advanceDashPhase, clipSegmentToBox, dashWorkGuard, type ClipBox } from './dash-work';
 import { arcBeziers } from './emf-plus-flatten';
 import { toPlusFix, type DeviceFigure } from './emf-plus-raster';
@@ -102,6 +103,7 @@ function arcPoints(c: Pt, r: number, a0: number, sweep: number): Pt[] {
 	for (let i = 0; i < parts; i++) {
 		beziers.push(...arcBeziers(c.x, c.y, r, r, a0 + (sweep * i) / parts, sweep / parts));
 	}
+	checkBudget();
 	for (const [p0, p1, p2, p3] of beziers) {
 		const flat: number[] = [];
 		// GDI+'s own flattener, as the fill of a recorded Bezier uses (`recordDeviceFigures`).
@@ -273,6 +275,7 @@ function sidePoints(pts: Pt[], closed: boolean, o: number, pen: DevicePen): Pt[]
 	const segs = closed ? n : n - 1;
 	const frames = Array.from({ length: segs }, (_, i) => frame(pts[i], pts[(i + 1) % n]));
 	for (let i = 0; i < n; i++) {
+		checkBudgetAt(i);
 		const inIdx = i - 1 >= 0 ? i - 1 : closed ? segs - 1 : -1;
 		const outIdx = i < segs ? i : -1;
 		if (inIdx >= 0 && outIdx >= 0) {

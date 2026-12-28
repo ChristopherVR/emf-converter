@@ -16,11 +16,13 @@ import {
 	EMFPLUS_DRAWLINES,
 	EMFPLUS_FILLPOLYGON,
 } from './emf-constants';
+import { pollDrawing } from './drawing-poll';
 import { tryFillPlusShapeExact } from './emf-plus-exact-fill';
 import { PLUS_FLAG_RELATIVE, readPlusPoints, readRectFromView, readPointFromView } from './emf-plus-read-helpers';
 import { resolveBrushPaint, applyPlusWorldTransform } from './emf-plus-state-handlers';
 import { strokePlusGeometry } from './emf-plus-stroke';
 import type { CanvasContext, EmfPlusPen, EmfPlusReplayCtx } from './emf-types';
+import { readFloat, readFloatRect } from './read-float';
 
 /**
  * The parametric start angle and sweep (radians, for `ellipse()`) of a
@@ -125,6 +127,7 @@ export function handleEmfPlusDrawRecord(
 					applyPlusWorldTransform(rCtx);
 					for (const r of rects) {
 						ctx.fillRect(r.x, r.y, r.w, r.h);
+						pollDrawing(ctx);
 					}
 				}
 			}
@@ -174,10 +177,7 @@ export function handleEmfPlusDrawRecord(
 					if (recDataSize < 20) {
 						return true;
 					}
-					x = view.getFloat32(dataOff + 4, true);
-					y = view.getFloat32(dataOff + 8, true);
-					w = view.getFloat32(dataOff + 12, true);
-					h = view.getFloat32(dataOff + 16, true);
+					({ x, y, w, h } = readFloatRect(view, dataOff + 4));
 				}
 				const ellipse = (c: CanvasContext): void => {
 					c.ellipse(x + w / 2, y + h / 2, Math.abs(w) / 2, Math.abs(h) / 2, 0, 0, Math.PI * 2);
@@ -212,10 +212,7 @@ export function handleEmfPlusDrawRecord(
 				w = view.getInt16(dataOff + 4, true);
 				h = view.getInt16(dataOff + 6, true);
 			} else if (!compressed && recDataSize >= 16) {
-				x = view.getFloat32(dataOff, true);
-				y = view.getFloat32(dataOff + 4, true);
-				w = view.getFloat32(dataOff + 8, true);
-				h = view.getFloat32(dataOff + 12, true);
+				({ x, y, w, h } = readFloatRect(view, dataOff));
 			} else {
 				return true;
 			}
@@ -246,8 +243,8 @@ export function handleEmfPlusDrawRecord(
 			if (isFill) {
 				aOff += 4;
 			}
-			const startDeg = view.getFloat32(aOff, true);
-			const sweepDeg = view.getFloat32(aOff + 4, true);
+			const startDeg = readFloat(view, aOff);
+			const sweepDeg = readFloat(view, aOff + 4);
 			aOff += 8;
 
 			const compressed = (recFlags & 0x4000) !== 0;
@@ -258,10 +255,7 @@ export function handleEmfPlusDrawRecord(
 				w = view.getInt16(aOff + 4, true);
 				h = view.getInt16(aOff + 6, true);
 			} else if (!compressed && aOff + 16 <= dataOff + recDataSize) {
-				x = view.getFloat32(aOff, true);
-				y = view.getFloat32(aOff + 4, true);
-				w = view.getFloat32(aOff + 8, true);
-				h = view.getFloat32(aOff + 12, true);
+				({ x, y, w, h } = readFloatRect(view, aOff));
 			} else {
 				return true;
 			}

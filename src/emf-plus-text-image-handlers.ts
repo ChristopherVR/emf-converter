@@ -60,6 +60,7 @@ import type {
 	EmfPlusStringFormat,
 	TransformMatrix,
 } from './emf-types';
+import { readFiniteFloats, readFloat, readFloatRect } from './read-float';
 
 /**
  * The WrapMode and clamp colour of a draw record's ImageAttributes object
@@ -118,11 +119,8 @@ function imageResampleSpec(
 	if (isMetafile || view.getUint32(dataOff + 4, true) !== UNIT_PIXEL) {
 		return undefined;
 	}
-	const srcX = view.getFloat32(dataOff + 8, true);
-	const srcY = view.getFloat32(dataOff + 12, true);
-	const srcW = view.getFloat32(dataOff + 16, true);
-	const srcH = view.getFloat32(dataOff + 20, true);
-	if (!(srcW > 0 && srcH > 0) || !Number.isFinite(srcX + srcY + srcW + srcH)) {
+	const { x: srcX, y: srcY, w: srcW, h: srcH } = readFloatRect(view, dataOff + 8);
+	if (!(srcW > 0 && srcH > 0)) {
 		return undefined;
 	}
 	return {
@@ -180,12 +178,13 @@ function drawOrDeferImage(
 		resample: imageResampleSpec(rCtx, dataOff, isMetafile, toWorld, points, nominalScale, worldPoints, worldRect),
 	};
 	const { view } = rCtx;
+	const { x: srcX, y: srcY, w: srcW, h: srcH } = readFloatRect(view, dataOff + 8);
 	const source = {
 		unit: view.getUint32(dataOff + 4, true),
-		srcX: view.getFloat32(dataOff + 8, true),
-		srcY: view.getFloat32(dataOff + 12, true),
-		srcW: view.getFloat32(dataOff + 16, true),
-		srcH: view.getFloat32(dataOff + 20, true),
+		srcX,
+		srcY,
+		srcW,
+		srcH,
 		toWorld,
 	};
 	if (drawEmfPlusImageNow(rCtx, imgObj, draw, source, effect)) {
@@ -978,10 +977,7 @@ export function handleEmfPlusTextImageRecord(
 				const brushVal = view.getUint32(dataOff, true);
 				const formatId = view.getUint32(dataOff + 4, true);
 				const strLen = view.getUint32(dataOff + 8, true);
-				const layoutX = view.getFloat32(dataOff + 12, true);
-				const layoutY = view.getFloat32(dataOff + 16, true);
-				const layoutW = view.getFloat32(dataOff + 20, true);
-				const layoutH = view.getFloat32(dataOff + 24, true);
+				const { x: layoutX, y: layoutY, w: layoutW, h: layoutH } = readFloatRect(view, dataOff + 12);
 
 				const fontId = recFlags & 0xff;
 				const font = worldUnitFont(rCtx, objectTable.get(fontId));
@@ -1063,13 +1059,13 @@ export function handleEmfPlusTextImageRecord(
 					const positions: Array<{ x: number; y: number }> = [];
 					for (let i = 0; i < glyphCount; i++) {
 						codes.push(view.getUint16(glyphsOff + i * 2, true));
-						positions.push({ x: view.getFloat32(posOff + i * 8, true), y: view.getFloat32(posOff + i * 8 + 4, true) });
+						positions.push({ x: readFloat(view, posOff + i * 8), y: readFloat(view, posOff + i * 8 + 4) });
 					}
 					const world = rCtx.worldTransform;
 					if (matrixPresent) {
-						const xf = [0, 4, 8, 12, 16, 20].map((k) => view.getFloat32(matrixOff + k, true)) as TransformMatrix;
-						if (xf.every(Number.isFinite)) {
-							rCtx.worldTransform = mulMatrix(world, xf);
+						const xf = readFiniteFloats(view, matrixOff, 6);
+						if (xf) {
+							rCtx.worldTransform = mulMatrix(world, xf as TransformMatrix);
 						}
 					}
 					try {
@@ -1096,10 +1092,7 @@ export function handleEmfPlusTextImageRecord(
 					dw = view.getInt16(rectOff + 4, true);
 					dh = view.getInt16(rectOff + 6, true);
 				} else if (!compressed && rectOff + 16 <= dataOff + recDataSize) {
-					dx = view.getFloat32(rectOff, true);
-					dy = view.getFloat32(rectOff + 4, true);
-					dw = view.getFloat32(rectOff + 8, true);
-					dh = view.getFloat32(rectOff + 12, true);
+					({ x: dx, y: dy, w: dw, h: dh } = readFloatRect(view, rectOff));
 				} else {
 					emfWarn(`DrawImage: imgId=${imgId}, rect data out of bounds`);
 					return true;

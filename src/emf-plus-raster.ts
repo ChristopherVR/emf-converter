@@ -29,9 +29,11 @@
  * @module emf-plus-raster
  */
 
+import { checkBudget, checkBudgetAt } from './abort-budget';
+import { countCurvePoints, flattenBezierGdiplus } from './emf-plus-bezier';
 import { arcBeziers } from './emf-plus-flatten';
-import { flattenBezierGdiplus } from './emf-plus-nominal-line';
 import type { CanvasContext, TransformMatrix } from './emf-types';
+import { limitFix } from './read-float';
 
 /** GDI+'s Bezier flattening tolerance as a fraction of GDI's (fitted: exact on every probed curve). */
 export const GDIPLUS_HFD_TOLERANCE = 3 / 8;
@@ -50,7 +52,7 @@ export type FixFigure = number[];
  * polygon edges at every eighth of a pixel, at 10, 94 and 200.
  */
 export function toPlusFix(v: number): number {
-	return Math.ceil(Math.floor(v * 256 + 0.5) / 16);
+	return limitFix(Math.ceil(Math.floor(v * 256 + 0.5) / 16));
 }
 
 /** A coordinate in 28.4 rounded to the nearest sixteenth, halves up (see {@link aliasedRectFix}). */
@@ -100,12 +102,14 @@ export interface DeviceFigure {
  * `closePath`) as device-space figures (`device` maps world to device
  * pixels), every curve flattened as GDI+ flattens it: its control points
  * converted to 28.4 and the Bezier flattened by GDI+'s HFD. Throws for a
- * path call it does not model.
+ * path call it does not model, and for curves of too many points
+ * ({@link countCurvePoints}).
  */
 export function recordDeviceFigures(buildPath: (c: CanvasContext) => void, device: TransformMatrix): DeviceFigure[] {
 	const figures: DeviceFigure[] = [];
 	let fig: DeviceFigure | null = null;
 	let start: { x: number; y: number } | null = null;
+	let points = 0;
 	const dx = (x: number, y: number): number => device[0] * x + device[2] * y + device[4];
 	const dy = (x: number, y: number): number => device[1] * x + device[3] * y + device[5];
 	const moveTo = (x: number, y: number): void => {
@@ -144,6 +148,7 @@ export function recordDeviceFigures(buildPath: (c: CanvasContext) => void, devic
 		for (const v of out) {
 			f.pts.push(v / 16);
 		}
+		points = countCurvePoints(points, out.length / 2);
 	};
 	const closePath = (): void => {
 		if (fig && start) {
@@ -293,9 +298,11 @@ export function rasterizePlusFill(
 		k: number;
 	}
 	const edges: Edge[] = [];
+	let round = 0;
 	for (const f of figures) {
 		const n = f.length / 2;
 		for (let i = 0; i < n; i++) {
+			checkBudgetAt(round++);
 			const j = (i + 1) % n;
 			const ax = f[2 * i];
 			const ay = f[2 * i + 1];
@@ -312,10 +319,14 @@ export function rasterizePlusFill(
 	}
 	const coverage = new Uint8ClampedArray(box.w * box.h);
 	const diff = antialias ? new Int32Array(box.w + 2) : null;
-	edges.sort((a, b) => a.top - b.top);
+	edges.sort((a, b) => {
+		checkBudgetAt(round++);
+		return a.top - b.top;
+	});
 	const active: Edge[] = [];
 	let next = 0;
 	for (let py = 0; py < box.h; py++) {
+		checkBudget();
 		const row = py * box.w;
 		diff?.fill(0);
 		for (let r = 0; r < sy; r++) {

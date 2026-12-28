@@ -42,6 +42,7 @@
  * @module software-raster
  */
 
+import { checkBudget } from './abort-budget';
 import {
 	IDENTITY_MATRIX,
 	PathBuilder,
@@ -736,6 +737,7 @@ export class SoftwareRasterContext {
 		const op = this.state.gco;
 		const px = this.px;
 		for (let y = b.y0; y < b.y1; y++) {
+			checkBudget();
 			for (let x = b.x0; x < b.x1; x++) {
 				const m = clip ? clipAt(clip, x, y) / 255 : 1;
 				if (m <= 0) {

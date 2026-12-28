@@ -15,6 +15,8 @@
  * @module emf-plus-flatten
  */
 
+import { checkBudget } from './abort-budget';
+import { MAX_CURVE_POINTS } from './emf-plus-bezier';
 import { flattenCubic } from './emf-plus-brush-parser';
 import type { CanvasContext, TransformMatrix } from './emf-types';
 
@@ -101,9 +103,18 @@ export function flatteningContext(target: CanvasContext, device: TransformMatrix
 		target.lineTo(p.x, p.y);
 		cur = p;
 	};
+	let points = 0;
 	const bezier = (p0: Pt, p1: Pt, p2: Pt, p3: Pt): void => {
+		checkBudget();
+		if (points > MAX_CURVE_POINTS) {
+			// Too many points to hold: the canvas flattens the rest itself.
+			target.bezierCurveTo(p1.x, p1.y, p2.x, p2.y, p3.x, p3.y);
+			cur = p3;
+			return;
+		}
 		const flat: Array<Pt & { t: number }> = [];
 		flattenCubic(apply(device, p0), apply(device, p1), apply(device, p2), apply(device, p3), flat);
+		points += flat.length;
 		for (let i = 0; i < flat.length - 1; i++) {
 			const w = apply(inv, flat[i]);
 			target.lineTo(w.x, w.y);

@@ -34,7 +34,8 @@ import type {
 	EmfPlusTextureCache,
 } from './emf-types';
 import { createEmfPlusState } from './emf-types';
-import { checkBudget, runToEnd, yieldDue } from './abort-budget';
+import { checkBudget, leaveOutRecord, runToEnd, yieldDue } from './abort-budget';
+import { pollDrawing } from './drawing-poll';
 
 // ---------------------------------------------------------------------------
 // Record-name lookup (debug logging only)
@@ -220,6 +221,7 @@ export function* replayEmfPlusRecordsSteps(
 
 	while (offset + 12 <= end && recordCount < maxRecords) {
 		checkBudget();
+		pollDrawing(ctx);
 		if (yieldDue()) {
 			yield;
 		}
@@ -331,13 +333,17 @@ export function* replayEmfPlusRecordsSteps(
 			}
 
 			default: {
-				const handled =
-					handleEmfPlusDrawRecord(rCtx, recType, recFlags, dataOff, recDataSize) ||
-					handleEmfPlusCurveRecord(rCtx, recType, recFlags, dataOff, recDataSize) ||
-					handleEmfPlusTextImageRecord(rCtx, recType, recFlags, dataOff, recDataSize) ||
-					handleEmfPlusStateRecord(rCtx, recType, recFlags, dataOff, recDataSize);
-				if (!handled) {
-					console.warn(`[emf-converter] Unhandled EMF+ record type: 0x${recType.toString(16)}`);
+				try {
+					const handled =
+						handleEmfPlusDrawRecord(rCtx, recType, recFlags, dataOff, recDataSize) ||
+						handleEmfPlusCurveRecord(rCtx, recType, recFlags, dataOff, recDataSize) ||
+						handleEmfPlusTextImageRecord(rCtx, recType, recFlags, dataOff, recDataSize) ||
+						handleEmfPlusStateRecord(rCtx, recType, recFlags, dataOff, recDataSize);
+					if (!handled) {
+						console.warn(`[emf-converter] Unhandled EMF+ record type: 0x${recType.toString(16)}`);
+					}
+				} catch (error) {
+					leaveOutRecord(ctx, error);
 				}
 				break;
 			}

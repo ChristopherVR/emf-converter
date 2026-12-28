@@ -23,6 +23,7 @@ import {
 } from './emf-plus-object-complex';
 import { parseEmfPlusPath } from './emf-plus-path';
 import type { EmfPlusReplayCtx, EmfPlusRegionNode } from './emf-types';
+import { readFloat, readFloatRect } from './read-float';
 
 // ---------------------------------------------------------------------------
 // Main dispatcher
@@ -106,9 +107,9 @@ export function handleEmfPlusObjectRecord(
 					flags: sfFlags,
 					alignment: alignment ?? 0,
 					lineAlignment: lineAlignment ?? 0,
-					leadingMargin: hasSpacing ? view.getFloat32(dataOff + 36, true) : undefined,
-					trailingMargin: hasSpacing ? view.getFloat32(dataOff + 40, true) : undefined,
-					tracking: hasSpacing ? view.getFloat32(dataOff + 44, true) : undefined,
+					leadingMargin: hasSpacing ? readFloat(view, dataOff + 36) : undefined,
+					trailingMargin: hasSpacing ? readFloat(view, dataOff + 40) : undefined,
+					tracking: hasSpacing ? readFloat(view, dataOff + 44) : undefined,
 					trimming: recDataSize >= 52 ? view.getUint32(dataOff + 48, true) : undefined,
 				});
 			}
@@ -232,10 +233,7 @@ function parseRegionNode(
 		if (cursor + 16 > endOff) {
 			return null;
 		}
-		const x = view.getFloat32(cursor, true);
-		const y = view.getFloat32(cursor + 4, true);
-		const w = view.getFloat32(cursor + 8, true);
-		const h = view.getFloat32(cursor + 12, true);
+		const { x, y, w, h } = readFloatRect(view, cursor);
 		return {
 			node: { type: 'rect', x, y, width: w, height: h },
 			bytesRead: cursor + 16 - off,

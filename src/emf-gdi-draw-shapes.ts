@@ -76,6 +76,7 @@ import { invertAffine } from './emf-plus-exact-fill';
 import { isExactRop2Bitwise } from './emf-rop2-exact';
 import type { CanvasContext, DrawState, EmfGdiReplayCtx } from './emf-types';
 import { angleArcFix, angleArcPieces, circularArcBezier, ellipseBeziersBox, GdiRasterPath, type FixBox } from './gdi-raster';
+import { readFiniteFloats } from './read-float';
 
 // ---------------------------------------------------------------------------
 // Small local helpers
@@ -982,11 +983,11 @@ function handleAngleArc(rCtx: EmfGdiReplayCtx, dataOff: number, recSize: number)
 	const cx = view.getInt32(dataOff, true);
 	const cy = view.getInt32(dataOff + 4, true);
 	const radius = view.getUint32(dataOff + 8, true);
-	const startDeg = view.getFloat32(dataOff + 12, true);
-	const sweepDeg = view.getFloat32(dataOff + 16, true);
-	if (!Number.isFinite(startDeg) || !Number.isFinite(sweepDeg) || radius > 0x7fffffff) {
+	const angles = readFiniteFloats(view, dataOff + 12, 2);
+	if (!angles || radius > 0x7fffffff) {
 		return true;
 	}
+	const [startDeg, sweepDeg] = angles;
 	const a0 = (startDeg * Math.PI) / 180;
 	const a1 = ((startDeg + sweepDeg) * Math.PI) / 180;
 	const sx = cx + radius * Math.cos(a0);

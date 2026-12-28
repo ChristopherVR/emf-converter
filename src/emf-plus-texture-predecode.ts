@@ -35,6 +35,7 @@
  * @module emf-plus-texture-predecode
  */
 
+import type { Budget } from './abort-budget';
 import {
 	createTempCanvas,
 	canvasDrawImage,
@@ -43,10 +44,31 @@ import {
 } from './emf-canvas-helpers';
 import {
 	EMFPLUS_BRUSHTYPE_TEXTUREFILL,
+	EMFPLUS_DRAWARC,
+	EMFPLUS_DRAWBEZIERS,
+	EMFPLUS_DRAWCLOSEDCURVE,
+	EMFPLUS_DRAWCURVE,
+	EMFPLUS_DRAWDRIVERSTRING,
+	EMFPLUS_DRAWELLIPSE,
+	EMFPLUS_DRAWIMAGE,
+	EMFPLUS_DRAWIMAGEPOINTS,
+	EMFPLUS_DRAWLINES,
+	EMFPLUS_DRAWPATH,
+	EMFPLUS_DRAWPIE,
+	EMFPLUS_DRAWRECTS,
+	EMFPLUS_DRAWSTRING,
+	EMFPLUS_FILLCLOSEDCURVE,
+	EMFPLUS_FILLELLIPSE,
+	EMFPLUS_FILLPATH,
+	EMFPLUS_FILLPIE,
+	EMFPLUS_FILLPOLYGON,
+	EMFPLUS_FILLRECTS,
+	EMFPLUS_FILLREGION,
 	EMFPLUS_OBJECT,
 	EMFPLUS_OBJECTTYPE_BRUSH,
 	EMFPLUS_OBJECTTYPE_PEN,
 	EMFPLUS_SIGNATURE,
+	EMFPLUS_STROKEFILLPATH,
 	EMR_COMMENT,
 	EMR_EOF,
 } from './emf-constants';
@@ -61,6 +83,7 @@ import {
 	looksLikeGraphicsVersion,
 	textureBrushImageOffset,
 } from './emf-plus-brush-parser';
+import { encodedImageSize } from './emf-image-payload';
 import { emfLog, emfWarn } from './emf-logging';
 import { penBrushOffset } from './emf-plus-object-complex';
 import type { EmfPlusDecodedTexture, EmfPlusTextureCache } from './emf-types';
@@ -72,6 +95,29 @@ export interface EmfRecordObserver {
 	plus(type: number, dataOff: number, dataSize: number): void;
 }
 
+/** What the images decoded ahead of replay may use together; one object serves a whole conversion. */
+export interface PredecodeLimits {
+	budget?: Budget | null;
+	/** Pixels that may still be decoded and kept. */
+	pixelsLeft: number;
+}
+
+/**
+ * Pixels decoded ahead of replay and held through it (1 GB as RGBA). Past
+ * it an Image object keeps the deferred path, which decodes one at a time
+ * (SVG output embeds its original bytes either way), and a texture brush
+ * paints its flat fallback colour.
+ */
+const MAX_PREDECODED_PIXELS = 256 * 1024 * 1024;
+
+/** Largest width or height decoded ahead of replay. */
+const MAX_IMAGE_SIDE = 8192;
+
+/** Fresh {@link PredecodeLimits} for one conversion. */
+export function predecodeLimits(budget?: Budget | null): PredecodeLimits {
+	return { budget, pixelsLeft: MAX_PREDECODED_PIXELS };
+}
+
 /** One candidate compressed-texture image found during the scan. */
 interface Candidate {
 	/** The brush object's cache key (see {@link AssembledEmfPlusObject.cacheKey}). */
@@ -80,6 +126,8 @@ interface Candidate {
 	view: DataView;
 	byteStart: number;
 	byteEnd: number;
+	/** Some record paints with it. */
+	drawn: boolean;
 }
 
 /**
@@ -113,7 +161,49 @@ function collectTextureCandidate(obj: AssembledEmfPlusObject, out: Candidate[]):
 	}
 	const bytes = findCompressedTextureImageBytes(view, imgOff, recEnd);
 	if (bytes) {
-		out.push({ key: obj.cacheKey, view, byteStart: bytes.start, byteEnd: bytes.end });
+		out.push({ key: obj.cacheKey, view, byteStart: bytes.start, byteEnd: bytes.end, drawn: false });
+	}
+}
+
+/** Calls `drawn` with the object ids of the image, brush or pen the record draws with. */
+function reportDrawn(view: DataView, recType: number, recFlags: number, dataOff: number, drawn: (objectId: number) => void): void {
+	const word = (i: number) => (dataOff + 4 * i + 4 <= view.byteLength ? view.getUint32(dataOff + 4 * i, true) & 0xff : -1);
+	switch (recType) {
+		case EMFPLUS_DRAWIMAGE:
+		case EMFPLUS_DRAWIMAGEPOINTS:
+		case EMFPLUS_DRAWRECTS:
+		case EMFPLUS_DRAWLINES:
+		case EMFPLUS_DRAWELLIPSE:
+		case EMFPLUS_DRAWPIE:
+		case EMFPLUS_DRAWARC:
+		case EMFPLUS_DRAWCLOSEDCURVE:
+		case EMFPLUS_DRAWCURVE:
+		case EMFPLUS_DRAWBEZIERS:
+			drawn(recFlags & 0xff);
+			return;
+		case EMFPLUS_FILLRECTS:
+		case EMFPLUS_FILLPOLYGON:
+		case EMFPLUS_FILLELLIPSE:
+		case EMFPLUS_FILLPIE:
+		case EMFPLUS_FILLREGION:
+		case EMFPLUS_FILLPATH:
+		case EMFPLUS_FILLCLOSEDCURVE:
+		case EMFPLUS_DRAWSTRING:
+		case EMFPLUS_DRAWDRIVERSTRING:
+			// Flag 0x8000: the record holds a colour, not a brush.
+			if ((recFlags & 0x8000) === 0) {
+				drawn(word(0));
+			}
+			return;
+		case EMFPLUS_DRAWPATH:
+			drawn(word(0));
+			return;
+		case EMFPLUS_STROKEFILLPATH:
+			drawn(word(0));
+			drawn(word(1));
+			return;
+		default:
+			return;
 	}
 }
 
@@ -131,6 +221,7 @@ function scanEmfPlusStream(
 	acc: ContinuationAccumulator,
 	visit: (obj: AssembledEmfPlusObject) => void,
 	observer: EmfRecordObserver | undefined,
+	drawn: ((objectId: number) => void) | undefined,
 ): void {
 	const end = offset + length;
 	let off = offset;
@@ -145,6 +236,9 @@ function scanEmfPlusStream(
 		}
 		recordCount++;
 		if (observer && recDataSize <= recSize - 12) observer.plus(recType, off + 12, recDataSize);
+		if (drawn) {
+			reportDrawn(view, recType, recFlags, off + 12, drawn);
+		}
 		if (recType === EMFPLUS_OBJECT) {
 			const assembled = feedEmfPlusObjectRecord(acc, view, recFlags, off + 12, recDataSize);
 			if (assembled) {
@@ -153,15 +247,31 @@ function scanEmfPlusStream(
 		}
 		off += recSize;
 	}
+	if (recordCount >= EMF_PLUS_SCAN_RECORD_LIMIT) {
+		reportAll(drawn);
+	}
+}
+
+/** The scan stopped early: any object alive now may still be drawn. */
+function reportAll(drawn: ((objectId: number) => void) | undefined): void {
+	for (let id = 0; drawn && id < 256; id++) {
+		drawn(id);
+	}
 }
 
 /**
  * Calls `visit` with every complete EMF+ object (continuation runs
  * reassembled exactly as the replay reassembles them, so its cache key
  * matches) found in the raw EMF byte stream's `EMR_COMMENT`/EMF+
- * sub-streams. A no-op for WMF input, which has no EMF+ records.
+ * sub-streams, and `drawn` with the object id of every image, brush and pen a
+ * record draws with, in record order. A no-op for WMF input, which has no EMF+ records.
  */
-export function walkEmfPlusObjects(view: DataView, visit: (obj: AssembledEmfPlusObject) => void, observer?: EmfRecordObserver): void {
+export function walkEmfPlusObjects(
+	view: DataView,
+	visit: (obj: AssembledEmfPlusObject) => void,
+	observer?: EmfRecordObserver,
+	drawn?: (objectId: number) => void,
+): void {
 	const acc = createContinuationAccumulator();
 	let offset = 0;
 	const maxOffset = view.byteLength;
@@ -179,28 +289,53 @@ export function walkEmfPlusObjects(view: DataView, visit: (obj: AssembledEmfPlus
 			const commentDataSize = view.getUint32(dataOff, true);
 			const sig = view.getUint32(dataOff + 4, true);
 			if (sig === EMFPLUS_SIGNATURE && commentDataSize > 4) {
-				scanEmfPlusStream(view, dataOff + 8, commentDataSize - 4, acc, visit, observer);
+				scanEmfPlusStream(view, dataOff + 8, commentDataSize - 4, acc, visit, observer, drawn);
 			}
 		} else if (recType === EMR_EOF) {
 			break;
 		}
 		offset += recSize;
 	}
+	if (recordCount >= EMF_PLUS_SCAN_RECORD_LIMIT) {
+		reportAll(drawn);
+	}
 }
 
-/** Collects every compressed TextureFill image byte range in the file. */
+/** Collects every compressed TextureFill image byte range in the file, and whether something is painted with it. */
 function scanEmfForTextureCandidates(view: DataView): Candidate[] {
 	const candidates: Candidate[] = [];
-	walkEmfPlusObjects(view, (obj) => collectTextureCandidate(obj, candidates));
+	const byId = new Map<number, Candidate>();
+	const visit = (obj: AssembledEmfPlusObject) => {
+		// An object takes the place of the one that had its id.
+		byId.delete(obj.flags & 0xff);
+		const before = candidates.length;
+		collectTextureCandidate(obj, candidates);
+		if (candidates.length > before) {
+			byId.set(obj.flags & 0xff, candidates[before]);
+		}
+	};
+	walkEmfPlusObjects(view, visit, undefined, (id) => {
+		const candidate = byId.get(id);
+		if (candidate) {
+			candidate.drawn = true;
+		}
+	});
 	return candidates;
 }
 
-/** Decodes compressed image bytes (a PNG/JPEG/etc. blob) into top-down RGBA pixels. */
+/**
+ * Decodes compressed image bytes (a PNG/JPEG/etc. blob) into top-down RGBA
+ * pixels, taken off `limits`; `null` when it cannot be decoded or is larger
+ * than what is left (`tooLarge` is called for the latter).
+ */
 export async function decodeCompressedBytesToRgba(
 	view: DataView,
 	start: number,
 	end: number,
+	limits: PredecodeLimits = predecodeLimits(),
+	tooLarge?: (width: number, height: number) => void,
 ): Promise<EmfPlusDecodedTexture | null> {
+	limits.budget?.check();
 	const byteLength = end - start;
 	if (byteLength <= 0) {
 		return null;
@@ -210,6 +345,12 @@ export async function decodeCompressedBytesToRgba(
 	// accept under strict TypeScript typing (see the same copy in
 	// `emf-converter.ts`'s `processDeferredImages`).
 	const src = new Uint8Array(view.buffer, view.byteOffset + start, byteLength);
+	// The header tells the size before anything is allocated for the pixels.
+	const claimed = encodedImageSize(src);
+	if (claimed && (Math.max(claimed.w, claimed.h) > MAX_IMAGE_SIDE || claimed.w * claimed.h > limits.pixelsLeft)) {
+		tooLarge?.(claimed.w, claimed.h);
+		return null;
+	}
 	const bytes = new ArrayBuffer(byteLength);
 	new Uint8Array(bytes).set(src);
 	try {
@@ -218,10 +359,11 @@ export async function decodeCompressedBytesToRgba(
 			return null;
 		}
 		const { width, height } = decoded;
-		if (width <= 0 || height <= 0 || width > 8192 || height > 8192) {
+		if (width <= 0 || height <= 0 || width > MAX_IMAGE_SIDE || height > MAX_IMAGE_SIDE || width * height > limits.pixelsLeft) {
 			decoded.close();
 			return null;
 		}
+		limits.pixelsLeft -= width * height;
 		if ('data' in decoded.drawable && decoded.drawable.data instanceof Uint8ClampedArray) {
 			// Bundled decoders already return straight RGBA pixels: read them directly
 			// instead of round-tripping through a temp canvas, which would fail if
@@ -250,12 +392,12 @@ export async function decodeCompressedBytesToRgba(
 
 /**
  * Pre-decodes every compressed EMF+ TextureFill brush image found in `view`,
- * returning a cache the real replay pass consults via
+ * and painted with by some record, returning a cache the real replay pass consults via
  * `EmfPlusReplayCtx.textureCache`. Returns an empty map for WMF input, or an
  * EMF file with no such brushes (the overwhelming common case), so callers
  * can always `await` this unconditionally without a format check.
  */
-export async function preDecodeEmfPlusTextures(view: DataView): Promise<EmfPlusTextureCache> {
+export async function preDecodeEmfPlusTextures(view: DataView, limits: PredecodeLimits = predecodeLimits()): Promise<EmfPlusTextureCache> {
 	const cache: EmfPlusTextureCache = new Map();
 	let candidates: Candidate[];
 	try {
@@ -269,7 +411,12 @@ export async function preDecodeEmfPlusTextures(view: DataView): Promise<EmfPlusT
 	}
 	emfLog(`preDecodeEmfPlusTextures: found ${candidates.length} compressed-texture candidate(s)`);
 	for (const c of candidates) {
-		const decoded = await decodeCompressedBytesToRgba(c.view, c.byteStart, c.byteEnd);
+		if (!c.drawn) {
+			continue;
+		}
+		const decoded = await decodeCompressedBytesToRgba(c.view, c.byteStart, c.byteEnd, limits, (width, height) =>
+			console.warn(`[emf-converter] A ${width}x${height} texture is too large to decode; its brush paints a flat color.`),
+		);
 		if (decoded) {
 			cache.set(c.key, decoded);
 			emfLog(`preDecodeEmfPlusTextures: decoded texture for key=0x${c.key.toString(16)}: ${decoded.width}x${decoded.height}`);

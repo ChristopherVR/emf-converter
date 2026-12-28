@@ -1179,15 +1179,15 @@ export interface EmfPlusReplayCtx {
 	 * instead of one pixel. Absent = video display.
 	 */
 	videoDisplay?: boolean;
-	/** Buffer for accumulating continuation object data. */
-	continuationBuffer: Uint8Array | null;
+	/** Chunks of the continuation object in progress. */
+	continuationBuffer: Uint8Array[] | null;
 	/** The object ID of the current continuation sequence. */
 	continuationObjectId: number;
 	/** The object type of the current continuation sequence. */
 	continuationObjectType: number;
 	/** Total size expected for the continuation object. */
 	continuationTotalSize: number;
-	/** Byte offset into continuationBuffer for the next chunk. */
+	/** Bytes of the continuation object received so far. */
 	continuationOffset: number;
 	/**
 	 * `dataOff` of the first record of the continuation run in progress: the

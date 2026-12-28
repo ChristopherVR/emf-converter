@@ -42,19 +42,53 @@
  * @module gdi-raster
  */
 
+import { checkBudget } from './abort-budget';
+
+/** A box of device pixels, `x1`/`y1` exclusive. */
+export interface DeviceBox {
+	x0: number;
+	y0: number;
+	x1: number;
+	y1: number;
+}
+
+/** Scan conversion looks at the conversion's time limit about every this many edges or pixels. */
+const CHECK_EVERY = 4096;
+
+/** The most points the curves of one path are flattened to; only curves millions of pixels long come near. */
+const MAX_FLAT_POINTS = 4 * 1024 * 1024;
+
+/** The most quadrants of an arc that runs round and round. */
+const MAX_ARC_PIECES = 100_000;
+
+/** The most spans one list holds (48 MB), see {@link SpanList}. */
+const MAX_SPANS = 4 * 1024 * 1024;
+
 /** Horizontal pixel spans: triplets `(y, x0, x1)` with `x1` exclusive, in the order they were produced. */
 export class SpanList {
 	/** Packed `(y, x0, x1)` triplets; only the first `length * 3` entries are valid. */
 	data: Int32Array = new Int32Array(96);
 	/** Number of spans. */
 	length = 0;
+	/** The list got full without a `flush`; it is empty and stays so. */
+	overflow = false;
+
+	/**
+	 * `flush` is called when the list is full and must take the spans, which
+	 * are then dropped: what they are painted with goes on in parts. Without
+	 * it a shape that fills the list is left out ({@link overflow}).
+	 */
+	constructor(
+		private readonly flush?: (spans: SpanList) => void,
+		private readonly most = MAX_SPANS,
+	) {}
 
 	/** Appends the span `x0 <= x < x1` on row `y` (ignored when empty). */
 	add(y: number, x0: number, x1: number): void {
-		if (x1 <= x0) {
+		if (x1 <= x0 || this.overflow) {
 			return;
 		}
-		const n = this.length * 3;
+		let n = this.length * 3;
 		// Extend the previous span when this one continues it (a stroke adds
 		// its pixels one at a time).
 		if (n > 0 && this.data[n - 3] === y && this.data[n - 1] === x0) {
@@ -62,9 +96,21 @@ export class SpanList {
 			return;
 		}
 		if (n + 3 > this.data.length) {
-			const grown = new Int32Array(this.data.length * 2);
-			grown.set(this.data);
-			this.data = grown;
+			if (this.length < this.most) {
+				const grown = new Int32Array(Math.min(this.data.length * 2, this.most * 3));
+				grown.set(this.data);
+				this.data = grown;
+			} else if (this.flush) {
+				this.flush(this);
+				this.length = 0;
+				n = 0;
+			} else {
+				this.overflow = true;
+				this.length = 0;
+				this.data = new Int32Array(0);
+				console.warn('[emf-converter] A shape with too many pixel spans is left out.');
+				return;
+			}
 		}
 		this.data[n] = y;
 		this.data[n + 1] = x0;
@@ -118,23 +164,58 @@ function ceilDiv(a: number, b: number): number {
 // Polygon fill
 // ---------------------------------------------------------------------------
 
+/** An edge of a polygon being filled. */
+interface FillEdge {
+	/** First row (inclusive) and last row (exclusive) whose centre line the edge crosses. */
+	top: number;
+	bottom: number;
+	/** Upper end point (FIX) and extent. */
+	x: number;
+	y: number;
+	dx: number;
+	dy: number;
+	/** 1 for an edge that runs down, -1 for one that runs up. */
+	dir: number;
+	/** The pixel column of its crossing on the current row. */
+	column: number;
+}
+
+/** Sorts `active` by column; nearly sorted lists (few new edges since the last row) in about linear time. */
+function sortActive(active: FillEdge[], added: number): void {
+	if (added > 8 && active.length > 32) {
+		active.sort((a, b) => a.column - b.column);
+		return;
+	}
+	for (let i = 1; i < active.length; i++) {
+		const e = active[i];
+		let j = i - 1;
+		while (j >= 0 && active[j].column > e.column) {
+			active[j + 1] = active[j];
+			j--;
+		}
+		active[j + 1] = e;
+	}
+}
+
 /**
  * Scan converts closed polygons (each a flat `[x0, y0, x1, y1, ...]` array
  * of FIX coordinates; the closing edge is implied) with GDI's fill rule
  * and pixel-inclusion convention (see the module doc). `winding` selects
- * WINDING (non-zero) over ALTERNATE (even-odd). Spans are clipped to rows
- * `clipY0 <= y < clipY1`.
+ * WINDING (non-zero) over ALTERNATE (even-odd). With `clip`, only its rows
+ * are scanned and spans wholly beside it are dropped; a span that reaches
+ * into it keeps its full length.
  */
 export function fillPolygonSpans(
 	polys: ArrayLike<number>[],
 	winding: boolean,
 	out: SpanList = new SpanList(),
-	clipY0 = -Infinity,
-	clipY1 = Infinity,
+	clip?: DeviceBox,
 ): SpanList {
-	// Edge table: [yTop, yBot, xTop, yTopExact, dx, dy, dir] per edge, where
-	// the edge runs from (xa, ya) to (xb, yb) with ya < yb.
-	const edges: number[][] = [];
+	const clipY0 = clip ? Math.ceil(clip.y0) : -Infinity;
+	const clipY1 = clip ? Math.floor(clip.y1) : Infinity;
+	const clipX0 = clip ? clip.x0 : -Infinity;
+	const clipX1 = clip ? clip.x1 : Infinity;
+	const edges: FillEdge[] = [];
 	let minY = Infinity;
 	let maxY = -Infinity;
 	for (const p of polys) {
@@ -151,94 +232,77 @@ export function fillPolygonSpans(
 			if (ya === yb) {
 				continue;
 			}
-			const dir = yb > ya ? 1 : -1;
-			const x0 = dir > 0 ? xa : xb;
-			const y0 = dir > 0 ? ya : yb;
-			const x1 = dir > 0 ? xb : xa;
-			const y1 = dir > 0 ? yb : ya;
+			const down = yb > ya;
+			const y0 = down ? ya : yb;
+			const y1 = down ? yb : ya;
 			// Rows whose centre (FIX 16 * y) satisfies y0 <= 16y < y1.
-			const rTop = ceilDiv(y0, 16);
-			const rBot = ceilDiv(y1, 16); // exclusive
-			if (rBot <= rTop) {
+			const top = ceilDiv(y0, 16);
+			const bottom = ceilDiv(y1, 16);
+			if (bottom <= top || bottom <= clipY0 || top >= clipY1) {
 				continue;
 			}
-			edges.push([rTop, rBot, x0, y0, x1 - x0, y1 - y0, dir]);
-			if (rTop < minY) minY = rTop;
-			if (rBot > maxY) maxY = rBot;
+			const x0 = down ? xa : xb;
+			edges.push({ top, bottom, x: x0, y: y0, dx: (down ? xb : xa) - x0, dy: y1 - y0, dir: down ? 1 : -1, column: 0 });
+			if (top < minY) minY = top;
+			if (bottom > maxY) maxY = bottom;
 		}
 	}
 	if (edges.length === 0) {
 		return out;
 	}
-	edges.sort((a, b) => a[0] - b[0]);
-	const yStart = Math.max(minY, Math.ceil(clipY0));
-	const yEnd = Math.min(maxY, Math.floor(clipY1));
-	const active: number[][] = [];
+	edges.sort((a, b) => a.top - b.top);
+	const yEnd = Math.min(maxY, clipY1);
+	// Kept in column order from row to row, so that sorting stays cheap for shapes with many edges.
+	const active: FillEdge[] = [];
 	let next = 0;
-	const xs: number[] = [];
-	const dirs: number[] = [];
-	while (next < edges.length && edges[next][1] <= yStart) {
-		next++;
-	}
-	for (let y = yStart; y < yEnd; y++) {
-		while (next < edges.length && edges[next][0] <= y) {
-			if (edges[next][1] > y) {
+	let work = 0;
+	for (let y = Math.max(minY, clipY0); y < yEnd; y++) {
+		const fy = y * 16;
+		let n = 0;
+		for (const e of active) {
+			if (e.bottom > y) {
+				active[n++] = e;
+			}
+		}
+		active.length = n;
+		while (next < edges.length && edges[next].top <= y) {
+			if (edges[next].bottom > y) {
 				active.push(edges[next]);
 			}
 			next++;
 		}
-		// Drop finished edges.
-		for (let i = active.length - 1; i >= 0; i--) {
-			if (active[i][1] <= y || active[i][0] > y) {
-				if (active[i][1] <= y) {
-					active.splice(i, 1);
-				}
-			}
+		const added = active.length - n;
+		n = active.length;
+		work += n + 1;
+		if (work > CHECK_EVERY) {
+			work = 0;
+			checkBudget();
 		}
-		xs.length = 0;
-		dirs.length = 0;
-		const fy = y * 16;
-		for (const e of active) {
-			if (e[0] > y) {
-				continue;
-			}
-			// First pixel column whose centre is at or right of the crossing:
-			// crossing x = x0 + (fy - y0) * dx / dy (FIX); column = ceil(x / 16).
-			const num = e[2] * e[5] + (fy - e[3]) * e[4];
-			xs.push(ceilDiv(num, e[5] * 16));
-			dirs.push(e[6]);
-		}
-		const n = xs.length;
 		if (n < 2) {
 			continue;
 		}
-		// Insertion sort (active lists are short), carrying directions.
-		for (let i = 1; i < n; i++) {
-			const x = xs[i];
-			const d = dirs[i];
-			let j = i - 1;
-			while (j >= 0 && xs[j] > x) {
-				xs[j + 1] = xs[j];
-				dirs[j + 1] = dirs[j];
-				j--;
-			}
-			xs[j + 1] = x;
-			dirs[j + 1] = d;
+		for (const e of active) {
+			// First pixel column whose centre is at or right of the crossing:
+			// crossing x = x + (fy - y) * dx / dy (FIX); column = ceil(x / 16).
+			e.column = ceilDiv(e.x * e.dy + (fy - e.y) * e.dx, e.dy * 16);
 		}
+		sortActive(active, added);
 		if (!winding) {
 			for (let i = 0; i + 1 < n; i += 2) {
-				out.add(y, xs[i], xs[i + 1]);
+				if (active[i].column < clipX1 && active[i + 1].column > clipX0) {
+					out.add(y, active[i].column, active[i + 1].column);
+				}
 			}
 		} else {
 			let w = 0;
 			let start = 0;
-			for (let i = 0; i < n; i++) {
+			for (const e of active) {
 				const before = w;
-				w += dirs[i];
+				w += e.dir;
 				if (before === 0 && w !== 0) {
-					start = xs[i];
-				} else if (before !== 0 && w === 0) {
-					out.add(y, start, xs[i]);
+					start = e.column;
+				} else if (before !== 0 && w === 0 && start < clipX1 && e.column > clipX0) {
+					out.add(y, start, e.column);
 				}
 			}
 		}
@@ -307,9 +371,42 @@ function inDiamond(u: number, v: number, den: number, rule: number): boolean {
 }
 
 /**
+ * The range of major-axis pixels in which a line may touch `clip`, with a
+ * little to spare (see {@link cosmeticLine} for the parameters). Empty (first
+ * greater than last) when the line passes beside the box.
+ */
+function visibleSteps(
+	clip: DeviceBox,
+	xMajor: boolean,
+	a0: number,
+	b0: number,
+	D: number,
+	dbs: number,
+): [number, number] {
+	let lo = (xMajor ? clip.x0 : clip.y0) - 4;
+	let hi = (xMajor ? clip.x1 : clip.y1) + 4;
+	const bLo = ((xMajor ? clip.y0 : clip.x0) - 4) * 16;
+	const bHi = ((xMajor ? clip.y1 : clip.x1) + 4) * 16;
+	// b(a) = b0 + (a - a0) * dbs / D, with a the major coordinate in FIX.
+	if (dbs === 0) {
+		return b0 < bLo || b0 > bHi ? [1, 0] : [Math.floor(lo), Math.ceil(hi)];
+	}
+	const p = (a0 + ((bLo - b0) * D) / dbs) / 16;
+	const q = (a0 + ((bHi - b0) * D) / dbs) / 16;
+	lo = Math.max(lo, Math.min(p, q) - 4);
+	hi = Math.min(hi, Math.max(p, q) + 4);
+	return lo > hi ? [1, 0] : [Math.floor(lo), Math.ceil(hi)];
+}
+
+/**
  * Rasterises GDI's cosmetic line from (`x0`, `y0`) to (`x1`, `y1`) (FIX),
  * calling `plot(x, y)` for every lit pixel in drawing order. The pixel whose
  * diamond holds the end point is not lit (see the module doc).
+ *
+ * With `clip`, the stretches of the line outside it are not walked: `skip`
+ * gets the number of pixels lit there instead, one per step along the major
+ * axis, so that a caller can still move its dash pattern on. Pixels just
+ * outside the box, or next to the line's ends, may still be plotted.
  */
 export function cosmeticLine(
 	x0: number,
@@ -317,6 +414,8 @@ export function cosmeticLine(
 	x1: number,
 	y1: number,
 	plot: (x: number, y: number) => void,
+	clip?: DeviceBox,
+	skip?: (pixels: number) => void,
 ): void {
 	const dx = x1 - x0;
 	const dy = y1 - y0;
@@ -343,7 +442,26 @@ export function cosmeticLine(
 	// Candidate major coordinates, in drawing order.
 	const first = sa > 0 ? floorDiv(aMin, 16) - 1 : ceilDiv(aMax, 16) + 1;
 	const last = sa > 0 ? ceilDiv(aMax, 16) + 1 : floorDiv(aMin, 16) - 1;
+	const visible = clip ? visibleSteps(clip, xMajor, a0, b0, D, dbs) : null;
+	// Steps with the whole diamond row between both ends light exactly one pixel.
+	const innerLast = sa > 0 ? last - 4 : last + 4;
+	let work = 0;
 	for (let A = first; sa > 0 ? A <= last : A >= last; A += sa) {
+		if (visible && (A < visible[0] || A > visible[1]) && (A - first) * sa >= 4) {
+			// The next step to look at: the box, when the line still enters it, else the line's end.
+			const enters = visible[0] <= visible[1] && (sa > 0 ? A < visible[0] : A > visible[1]);
+			const box = sa > 0 ? visible[0] : visible[1];
+			const target = enters && (innerLast - box) * sa > 0 ? box : innerLast;
+			const n = (target - A) * sa;
+			if (n > 0) {
+				skip?.(n);
+				A = target;
+			}
+		}
+		if (++work > CHECK_EVERY) {
+			work = 0;
+			checkBudget();
+		}
 		const ca = A * 16;
 		// b at a = ca, times D: bN / D.
 		const bN = b0 * D + (ca - a0) * dbs;
@@ -508,6 +626,9 @@ export function flattenBezier(
 	x.steadyState(cShift);
 	y.steadyState(cShift);
 	for (let guard = 0; cSteps > 0 && guard < 1 << 20; guard++) {
+		if ((guard & 1023) === 1023) {
+			checkBudget();
+		}
 		if (Math.max(x.error(), y.error()) > testNormal) {
 			x.halve();
 			y.halve();
@@ -817,6 +938,9 @@ export function angleArcPieces(startDeg: number, sweepDeg: number): Array<{ from
 		const lo = Math.min(from, to);
 		const hi = Math.max(from, to);
 		const pieces = Math.floor(hi / 90) - Math.floor(lo / 90) + 1;
+		if (pieces > MAX_ARC_PIECES) {
+			throw new RangeError('An arc has too many turns');
+		}
 		const cuts: number[] = [];
 		for (let q = Math.floor(lo / 90) + 1; q * 90 < hi; q++) {
 			cuts.push(q * 90);
@@ -1209,9 +1333,16 @@ export class GdiRasterPath {
 	 */
 	readonly getPath: { pts: number[]; types: number[] } = { pts: [], types: [] };
 	private current: GdiFigure | null = null;
+	/** Points the curves were flattened to. */
+	private flatPoints = 0;
+	/** The curves got more points than a path may hold; it has no figures and gets no more. */
+	overflow = false;
 
 	/** Starts a new figure at (`x`, `y`). */
 	moveTo(x: number, y: number): void {
+		if (this.overflow) {
+			return;
+		}
 		this.current = { pts: [x, y], closed: false };
 		this.figures.push(this.current);
 		this.log(x, y, 6);
@@ -1247,6 +1378,9 @@ export class GdiRasterPath {
 
 	/** Adds a line to (`x`, `y`), starting a figure there when none is open. */
 	lineTo(x: number, y: number): void {
+		if (this.overflow) {
+			return;
+		}
 		if (!this.current) {
 			const last = this.lastPoint();
 			this.moveTo(last ? last[0] : x, last ? last[1] : y);
@@ -1257,6 +1391,9 @@ export class GdiRasterPath {
 
 	/** Adds a cubic Bezier from the current point. */
 	bezierTo(c1x: number, c1y: number, c2x: number, c2y: number, x: number, y: number): void {
+		if (this.overflow) {
+			return;
+		}
 		if (!this.current) {
 			const last = this.lastPoint();
 			this.moveTo(last ? last[0] : c1x, last ? last[1] : c1y);
@@ -1274,6 +1411,12 @@ export class GdiRasterPath {
 		const first = f.pts.length / 2 - 1;
 		flattenBezier(x0, y0, c1x, c1y, c2x, c2y, x3, y3, f.pts);
 		const last = f.pts.length / 2 - 2;
+		this.flatPoints += last - first + 1;
+		if (this.flatPoints > MAX_FLAT_POINTS) {
+			this.setOverflow();
+			console.warn('[emf-converter] A path whose curves have too many segments is left out.');
+			return;
+		}
 		if (last <= first) {
 			if (last === first) {
 				// A curve flattened to one segment: its extension and perpendicular follow that segment, normalised like any curve end.
@@ -1319,7 +1462,7 @@ export class GdiRasterPath {
 		} else {
 			this.lineTo(pts[0], pts[1]);
 		}
-		for (let i = 2; i + 5 < pts.length; i += 6) {
+		for (let i = 2; i + 5 < pts.length && !this.overflow; i += 6) {
 			this.flattenInto(pts[i - 2], pts[i - 1], pts[i], pts[i + 1], pts[i + 2], pts[i + 3], pts[i + 4], pts[i + 5]);
 			for (let k = i; k < i + 6; k += 2) {
 				this.log(pts[k], pts[k + 1], 4);
@@ -1337,8 +1480,20 @@ export class GdiRasterPath {
 		}
 	}
 
+	private setOverflow(): void {
+		this.overflow = true;
+		this.figures = [];
+		this.current = null;
+	}
+
 	/** Appends every figure of `other`. */
 	append(other: GdiRasterPath): void {
+		if (other.overflow) {
+			this.setOverflow();
+		}
+		if (this.overflow) {
+			return;
+		}
 		for (const f of other.figures) {
 			this.figures.push({ pts: f.pts.slice(), closed: f.closed, tangents: f.tangents && new Map(f.tangents), tangentRoles: f.tangentRoles && new Map(f.tangentRoles), curveSegs: f.curveSegs && new Set(f.curveSegs), roundWiden: f.roundWiden });
 		}
@@ -1358,11 +1513,12 @@ export class GdiRasterPath {
 }
 
 /** Fills every figure of `path` (each implicitly closed). */
-export function fillPathSpans(path: GdiRasterPath, winding: boolean, out?: SpanList): SpanList {
+export function fillPathSpans(path: GdiRasterPath, winding: boolean, clip?: DeviceBox, out?: SpanList): SpanList {
 	return fillPolygonSpans(
 		path.figures.map((f) => f.pts),
 		winding,
 		out,
+		clip,
 	);
 }
 
@@ -1447,16 +1603,18 @@ export interface StyleState {
  * {@link cosmeticLine}, closed figures back to their start. With `pattern`
  * (see {@link cosmeticStyle}) the lit pixels alternate between `on`
  * (dashes) and `off` (gaps); `style.pos` is the pattern position to start
- * from and is advanced, and is reset to 0 at each figure after the first
- * when `resetPerFigure`.
+ * from and is advanced, and is reset to 0 at each figure after the first.
+ * Pixels of a kind whose list is `null` are left out.
+ * `clip` leaves out the stretches of the lines outside it (see
+ * {@link cosmeticLine}).
  */
 export function strokeCosmetic(
 	path: GdiRasterPath,
-	on: SpanList,
+	on: SpanList | null,
 	off: SpanList | null,
 	pattern: number[] | null,
 	style: StyleState = { pos: 0 },
-	resetPerFigure = true,
+	clip?: DeviceBox,
 ): void {
 	let period = 0;
 	if (pattern) {
@@ -1466,35 +1624,34 @@ export function strokeCosmetic(
 	}
 	const plot = (x: number, y: number) => {
 		if (!pattern || period === 0) {
-			on.add(y, x, x + 1);
+			on?.add(y, x, x + 1);
 			return;
 		}
 		let p = style.pos % period;
 		style.pos++;
 		for (let i = 0; i < pattern.length; i++) {
 			if (p < pattern[i]) {
-				if (i % 2 === 0) {
-					on.add(y, x, x + 1);
-				} else if (off) {
-					off.add(y, x, x + 1);
-				}
+				(i % 2 === 0 ? on : off)?.add(y, x, x + 1);
 				return;
 			}
 			p -= pattern[i];
 		}
 	};
+	const skip = (pixels: number) => {
+		style.pos += pattern && period !== 0 ? pixels : 0;
+	};
 	path.figures.forEach((f, fi) => {
-		if (fi > 0 && resetPerFigure) {
+		if (fi > 0) {
 			style.pos = 0;
 		}
 		const p = f.pts;
 		for (let i = 0; i + 3 < p.length; i += 2) {
-			cosmeticLine(p[i], p[i + 1], p[i + 2], p[i + 3], plot);
+			cosmeticLine(p[i], p[i + 1], p[i + 2], p[i + 3], plot, clip, skip);
 		}
 		if (f.closed && p.length >= 4) {
 			const n = p.length;
 			if (p[n - 2] !== p[0] || p[n - 1] !== p[1]) {
-				cosmeticLine(p[n - 2], p[n - 1], p[0], p[1], plot);
+				cosmeticLine(p[n - 2], p[n - 1], p[0], p[1], plot, clip, skip);
 			}
 		}
 	});

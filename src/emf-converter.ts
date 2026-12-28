@@ -40,12 +40,14 @@ import { decodeDibToImageData } from './emf-dib-decoder';
 import type { GdiFontCollection } from './gdi-font-engine';
 import { decodeBmpFile, payloadSize, sniffImageMime } from './emf-image-payload';
 import { getEmfFrameBounds, parseEmfHeader, getRenderableEmfBounds, parseWmfHeader } from './emf-header-parser';
+import { watchClips } from './drawing-poll';
 import { DEBUG_EMF, emfLog, emfWarn } from './emf-logging';
 import { resampleImage } from './emf-plus-image-resample';
 import { preDecodeEmfPlusImages } from './emf-plus-image-predecode';
-import { preDecodeEmfPlusTextures } from './emf-plus-texture-predecode';
+import { predecodeLimits, preDecodeEmfPlusTextures } from './emf-plus-texture-predecode';
 import { replayEmfRecordsSteps } from './emf-record-replay';
 import { prepareWmfReplayData } from './replay-data-preflight';
+import { isSvgContext } from './svg-capabilities';
 import { BUDGET, Budget, budgetFor, runSliced, runSync, untimed } from './abort-budget';
 import type { AnyCanvas, CanvasContext, DeferredImageDraw, DeferredImageResample } from './emf-types';
 import { SoftwareRasterCanvas } from './software-raster';
@@ -183,12 +185,12 @@ export interface EmfConvertOptions {
 	 * Cancels the conversion. When the signal aborts, the conversion stops and
 	 * the returned promise rejects with `signal.reason` (as `fetch` does),
 	 * which is different from the `null` that means "not a valid metafile".
-	 * Replay checks the signal at every record and, while a signal is
-	 * supplied, yields to the event loop about every 16 ms so that
-	 * `AbortSignal.timeout()` timers and `abort()` calls from other tasks can
-	 * fire mid-conversion. A single very long record (one huge bitmap blit)
-	 * cannot be interrupted before it finishes. An already-aborted signal
-	 * rejects immediately.
+	 * Replay checks the signal at every record and inside the long loops of
+	 * one record and, while a signal is supplied, yields to the event loop
+	 * between records about every 16 ms so that `AbortSignal.timeout()` timers
+	 * and `abort()` calls from other tasks can fire mid-conversion. A single
+	 * call into the canvas or an image decoder cannot be interrupted before it
+	 * finishes. An already-aborted signal rejects immediately.
 	 */
 	signal?: AbortSignal;
 	/**
@@ -196,9 +198,13 @@ export interface EmfConvertOptions {
 	 * first conversion spends loading the canvas backend and the converter's
 	 * own modules does not count towards it. When it runs
 	 * out the promise rejects with a `DOMException` named `TimeoutError`, as
-	 * `AbortSignal.timeout()` does. Checked at every record, so the overrun is
-	 * at most one record's work (plus an encode, which is checked before it
-	 * starts). Needs no event-loop turn: it works without a `signal`.
+	 * `AbortSignal.timeout()` does. Checked at every record and inside the long
+	 * loops of one record, so most files stop soon after it. The overrun is at
+	 * most one call that cannot be interrupted: a canvas operation (which may
+	 * draw everything recorded before it), an image decoder or the encoder. For
+	 * a hostile file that can be several seconds; run untrusted files in a
+	 * worker or process that can be stopped. Needs no event-loop turn: it works
+	 * without a `signal`.
 	 */
 	timeoutMs?: number;
 }
@@ -391,10 +397,11 @@ async function replayMetafile(
 			// replay pass is synchronous end-to-end and cannot perform the async
 			// image decode a compressed brush needs mid-fill (unlike DrawImage,
 			// whose actual draw is deferred). A no-op for files without them.
-			const textureCache = await preDecodeEmfPlusTextures(view);
+			const limits = predecodeLimits(budget);
+			const textureCache = await preDecodeEmfPlusTextures(view, limits);
 			// Likewise every EMF+ Image object, so DrawImage paints in record order
 			// under the clip active at that record (emf-plus-draw-image.ts).
-			const imageCache = await preDecodeEmfPlusImages(view, 0, { maxRecords: opts.maxRecords, budget });
+			const imageCache = await preDecodeEmfPlusImages(view, 0, { maxRecords: opts.maxRecords, budget }, limits);
 			budget?.check();
 			const surface = createSurface(
 				renderBounds.right - renderBounds.left,
@@ -404,6 +411,7 @@ async function replayMetafile(
 				emfLog('replayMetafile: surface creation failed');
 				return null;
 			}
+			watchDrawing(surface.ctx, budget);
 			surface.ctx.save();
 			const deferredImages = await runSliced(budget, replayEmfRecordsSteps(
 				view,
@@ -422,7 +430,7 @@ async function replayMetafile(
 					gdiAntialias: opts.gdiAntialias,
 					fonts: await fontCollection(opts, budget),
 				},
-			));
+			), () => encodePending(surface.ctx, budget));
 			// Clears any clipping regions record handlers installed.
 			surface.ctx.restore();
 			emfLog(`replayMetafile: EMF replay done, ${deferredImages.length} deferred images`);
@@ -455,6 +463,7 @@ async function replayMetafile(
 		if (!surface) {
 			return null;
 		}
+		watchDrawing(surface.ctx, budget);
 		surface.ctx.save();
 		await runSliced(budget, replayWmfRecordsSteps(view, surface.ctx, header, surface.width, surface.height, {
 			wmfReferenceDpi: opts.wmfReferenceDpi,
@@ -464,7 +473,7 @@ async function replayMetafile(
 			fontFamilyMap: opts.fontFamilyMap,
 			gdiAntialias: opts.gdiAntialias,
 			fonts: await fontCollection(opts, budget),
-		}));
+		}), () => encodePending(surface.ctx, budget));
 		surface.ctx.restore();
 		return { surface, deferredImages: [] };
 	} catch (err) {
@@ -472,6 +481,20 @@ async function replayMetafile(
 		emfWarn('replayMetafile: WMF EXCEPTION:', err instanceof Error ? err.message : err);
 		console.warn('[emf-converter] WMF conversion failed:', err instanceof Error ? err.message : err);
 		return null;
+	}
+}
+
+/** Lets the record loops time what a raster canvas draws late (see `drawing-poll.ts`). */
+function watchDrawing(ctx: CanvasContext, budget: Budget | null): void {
+	if (budget && !isSvgContext(ctx)) {
+		watchClips(ctx);
+	}
+}
+
+/** Encodes the pixels an SVG surface has piled up (a no-op for a raster surface). */
+async function encodePending(ctx: CanvasContext, budget: Budget | null): Promise<void> {
+	if (isSvgContext(ctx)) {
+		await ctx.encodePending(budget);
 	}
 }
 
@@ -686,7 +709,7 @@ export async function convertMetafile(
 			return null;
 		}
 		budget?.check();
-		const markup = svgTreeToString(await svg.toTree({ includeSize: (options as SvgConvertOptions).includeSize }));
+		const markup = svgTreeToString(await svg.toTree({ includeSize: (options as SvgConvertOptions).includeSize, budget }));
 		budget?.check();
 		return { format, mimeType: MIME_TYPES.svg, data: new TextEncoder().encode(markup), width: svg.canvas.width, height: svg.canvas.height };
 	}
@@ -1145,8 +1168,14 @@ export async function convertMetafileToSvgTree(
 	options?: SvgConvertOptions,
 	recursionDepth: number = 0,
 ): Promise<SvgNode | null> {
-	const svg = await replayToSvgContext(buffer, options, recursionDepth);
-	return svg ? svg.toTree({ includeSize: options?.includeSize }) : null;
+	const budget = budgetFor(options as InternalOptions);
+	const svg = await replayToSvgContext(buffer, withBudget(options, budget), recursionDepth);
+	if (!svg) {
+		return null;
+	}
+	const tree = await svg.toTree({ includeSize: options?.includeSize, budget });
+	budget?.check();
+	return tree;
 }
 
 /**

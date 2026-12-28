@@ -69,6 +69,7 @@
  * @module gdi-raster-widen
  */
 
+import { checkBudget } from './abort-budget';
 import { advanceDashPhase, clipSegmentToBox, dashWorkGuard, transformClipBox, type ClipBox } from './dash-work';
 import { flattenBezierPath, ellipseBeziers, ellipseBeziersBox, GdiRasterPath, type GdiFigure } from './gdi-raster';
 
@@ -510,7 +511,10 @@ interface Seg {
 	curve: boolean;
 }
 
-/** Builds one pen's outlines; `out` collects finished figures. */
+/** The most vertices the outline of one stroke gets: a round pen a million pixels wide has thousands at every join. */
+const MAX_OUTLINE_POINTS = 4 * 1024 * 1024;
+
+/** Builds one pen's outlines; `out` collects finished figures, `work` counts their vertices. */
 class Outliner {
 	private readonly pen: Pt[];
 	private readonly n: number;
@@ -518,16 +522,18 @@ class Outliner {
 	private readonly originalRoundJoinSides: boolean;
 	private readonly maxX: number;
 	private pts: Pt[] = [];
+	private segs = 0;
 
 	constructor(
 		private readonly opts: WidenOptions,
 		private readonly out: number[][],
+		private readonly work: { points: number },
 	) {
 		this.pen = opts.matrix && opts.deviceNib ? penPolygonMatrix(opts.width, opts.matrix) : penPolygon(opts.width, opts.height);
 		this.n = this.pen.length;
 		this.rr = opts.cap === 'round' && opts.join === 'round';
 		this.originalRoundJoinSides = opts.join === 'round' && opts.cap !== 'flat';
-		this.maxX = Math.max(...this.pen.map((q) => Math.abs(q[0])));
+		this.maxX = this.pen.reduce((most, q) => Math.max(most, Math.abs(q[0])), 0);
 	}
 
 	/**
@@ -536,6 +542,9 @@ class Outliner {
 	 * perpendicular following the chord (measured on Bezier ends).
 	 */
 	private seg(a: Pt, b: Pt, dir?: Pt, drawDir?: Tangent, curve = false): Seg {
+		if ((this.segs++ & 63) === 0) {
+			checkBudget();
+		}
 		const dx = dir ? dir[0] : b[0] - a[0];
 		const dy = dir ? dir[1] : b[1] - a[1];
 		const d = drawDir ?? [dx, dy];
@@ -549,6 +558,9 @@ class Outliner {
 	}
 
 	private push(p: Pt, v: Pt): void {
+		if (++this.work.points > MAX_OUTLINE_POINTS) {
+			throw new RangeError('The outline of a wide line has too many points');
+		}
 		this.pts.push([p[0] + v[0], p[1] + v[1]]);
 	}
 
@@ -1130,6 +1142,7 @@ export function widenPath(path: GdiRasterPath, opts: WidenOptions): number[][] {
 		return widenInLogicalSpace(path, opts, opts.matrix);
 	}
 	const out: number[][] = [];
+	const work = { points: 0 };
 	const dashed = !!opts.dashes && opts.dashes.length > 0;
 	const checkDashWork = dashWorkGuard();
 	const dashMargin = Math.max(64, (Math.max(opts.width, opts.height ?? opts.width) / 2) * Math.max(2, opts.miterLimit) + 64);
@@ -1142,7 +1155,7 @@ export function widenPath(path: GdiRasterPath, opts: WidenOptions): number[][] {
 			}
 		: undefined;
 	for (const fig of path.figures) {
-		const outliner = new Outliner(opts, out);
+		const outliner = new Outliner(opts, out, work);
 		// Distinct points, and per remaining segment the curve tangent GDI
 		// widens it with (when it is a flattened Bezier's first or last).
 		let P: Pt[] = [];

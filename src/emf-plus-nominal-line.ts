@@ -54,7 +54,7 @@
  * @module emf-plus-nominal-line
  */
 
-import { gdiplusFix, flattenBezierGdiplus } from './emf-plus-bezier';
+import { countCurvePoints, gdiplusFix, flattenBezierGdiplus } from './emf-plus-bezier';
 export { gdiplusFix, flattenBezierGdiplus } from './emf-plus-bezier';
 
 import { arcBeziers } from './emf-plus-flatten';
@@ -90,6 +90,7 @@ export function recordNominalFigures(
 	const figures: NominalFigure[] = [];
 	let fig: NominalFigure | null = null;
 	let start: { x: number; y: number } | null = null;
+	let points = 0;
 	const moveTo = (x: number, y: number): void => {
 		fig = { pts: [fx(x, y), fy(x, y)], closed: false, curved: false };
 		figures.push(fig);
@@ -121,6 +122,7 @@ export function recordNominalFigures(
 				f.pts,
 				cull,
 			);
+			points = countCurvePoints(points, (f.pts.length - n) / 2);
 		},
 		ellipse(cx: number, cy: number, rx: number, ry: number, rotation: number, a0: number, a1: number, ccw?: boolean): void {
 			// As recordDeviceFigures: GDI+'s arc Beziers (emf-plus-flatten.ts).

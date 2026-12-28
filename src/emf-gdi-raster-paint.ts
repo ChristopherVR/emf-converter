@@ -32,6 +32,7 @@
  * @module emf-gdi-raster-paint
  */
 
+import { checkBudget, checkBudgetAt } from './abort-budget';
 import { canvasGetImageData, rop2Paint, rop2TransformColor } from './emf-canvas-helpers';
 import { sampleTile } from './emf-gdi-brush-pattern';
 import { flushRasterLayer, rasterLayerOf } from './emf-gdi-raster-layer';
@@ -40,6 +41,9 @@ import { evalRop3 } from './emf-rop3';
 import type { CanvasContext, EmfGdiReplayCtx } from './emf-types';
 import type { SpanList } from './gdi-raster';
 import { canReadBack, isSvgContext } from './svg-capabilities';
+
+/** Painting looks at the conversion's time limit about every this many pixels. */
+const CHECK_PIXELS = 256 * 1024;
 
 /** What each covered pixel is painted with (before the ROP2 combine). */
 export type RasterPaint =
@@ -85,15 +89,31 @@ function usesDest(index: number): boolean {
 	return false;
 }
 
+/** The most rectangles that become one canvas path: a path of millions takes over 1 GB. */
+const PATH_RECTS = 128 * 1024;
+
 /**
  * Issues the spans as a path of whole-pixel rectangles on `ctx` (after a
  * `beginPath()`), merging rows with identical column ranges into one
- * rectangle.
+ * rectangle, and calls `paint` for it. Only more than {@link PATH_RECTS}
+ * rectangles become several paths, from top to bottom: where two paths meet, a scaled SVG can
+ * show a hairline.
  */
-export function buildSpanPath(ctx: CanvasContext, spans: SpanList): void {
-	ctx.beginPath();
-	for (const r of spanRects(spans)) {
-		ctx.rect(r.x, r.y, r.w, r.h);
+export function paintSpanPath(ctx: CanvasContext, spans: SpanList, paint: () => void): void {
+	const rects = spanRects(spans);
+	if (rects.length > PATH_RECTS) {
+		rects.sort((a, b) => a.y - b.y);
+	}
+	for (let i = 0; i < rects.length; i += PATH_RECTS) {
+		checkBudget();
+		ctx.beginPath();
+		const end = Math.min(rects.length, i + PATH_RECTS);
+		for (let k = i; k < end; k++) {
+			checkBudgetAt(k);
+			const r = rects[k];
+			ctx.rect(r.x, r.y, r.w, r.h);
+		}
+		paint();
 	}
 }
 
@@ -110,9 +130,11 @@ export function spanRects(spans: SpanList): Array<{ x: number; y: number; w: num
 		order[i] = i * 3;
 	}
 	// Group by column range, then by row, so vertical runs are adjacent.
+	checkBudget();
 	order.sort((a, b) => d[a + 1] - d[b + 1] || d[a + 2] - d[b + 2] || d[a] - d[b]);
 	let i = 0;
 	while (i < n) {
+		checkBudgetAt(out.length);
 		const o = order[i];
 		const x0 = d[o + 1];
 		const x1 = d[o + 2];
@@ -143,8 +165,7 @@ function fillSpanRects(ctx: CanvasContext, spans: SpanList, color: string, gco: 
 		ctx.globalAlpha = 1;
 		ctx.globalCompositeOperation = gco;
 		ctx.fillStyle = color;
-		buildSpanPath(ctx, spans);
-		ctx.fill('nonzero');
+		paintSpanPath(ctx, spans, () => ctx.fill('nonzero'));
 	} finally {
 		ctx.restore();
 	}
@@ -179,6 +200,7 @@ export function paintSpansDeferred(
 	const { w, h, data } = layer;
 	const d = spans.data;
 	const solid = paint.kind === 'solid' ? evalRop3(index, paint.rgb, 0, 0) : 0;
+	let work = 0;
 	for (let s = 0; s < spans.length * 3; s += 3) {
 		const y = d[s];
 		if (y < 0 || y >= h) {
@@ -188,6 +210,11 @@ export function paintSpansDeferred(
 		const sx1 = Math.min(w, d[s + 2]);
 		if (sx1 <= sx0) {
 			continue;
+		}
+		work += sx1 - sx0;
+		if (work > CHECK_PIXELS) {
+			work = 0;
+			checkBudget();
 		}
 		if (sx0 < layer.x0) layer.x0 = sx0;
 		if (sx1 > layer.x1) layer.x1 = sx1;
@@ -244,8 +271,7 @@ export function paintSpans(ctx: CanvasContext, spans: SpanList, paint: RasterPai
 			const [ox, oy] = paint.toDevice(0, 0);
 			ctx.save();
 			ctx.setTransform(1, 0, 0, 1, 0, 0);
-			buildSpanPath(ctx, spans);
-			ctx.fillWithTile({ width: tile.width, height: tile.height, rgba }, orgX - ox, orgY - oy, 1, 1, 'nonzero');
+			paintSpanPath(ctx, spans, () => ctx.fillWithTile({ width: tile.width, height: tile.height, rgba }, orgX - ox, orgY - oy, 1, 1, 'nonzero'));
 			ctx.restore();
 			return;
 		}
@@ -276,6 +302,7 @@ export function paintSpans(ctx: CanvasContext, spans: SpanList, paint: RasterPai
 	const overlay = canvasGetImageData(scratch.ctx, 0, 0, box.w, box.h);
 	const od = overlay.data;
 	const d = spans.data;
+	let work = 0;
 	for (let s = 0; s < spans.length * 3; s += 3) {
 		const y = d[s];
 		if (y < y0 || y >= y1) {
@@ -283,6 +310,11 @@ export function paintSpans(ctx: CanvasContext, spans: SpanList, paint: RasterPai
 		}
 		const sx0 = Math.max(x0, d[s + 1]);
 		const sx1 = Math.min(x1, d[s + 2]);
+		work += Math.max(0, sx1 - sx0);
+		if (work > CHECK_PIXELS) {
+			work = 0;
+			checkBudget();
+		}
 		for (let x = sx0; x < sx1; x++) {
 			if (skipped(paint, x, y)) {
 				continue;

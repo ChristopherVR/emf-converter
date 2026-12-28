@@ -65,6 +65,7 @@ import type {
 	EmfPlusReplayCtx,
 	TransformMatrix,
 } from './emf-types';
+import { readFiniteFloats, readFloat, readFloatRect } from './read-float';
 
 // ---------------------------------------------------------------------------
 // Shared utilities
@@ -709,9 +710,9 @@ function setTsGraphics(rCtx: EmfPlusReplayCtx, dataOff: number, dataSize: number
 	ext.renderingOrigin = { x: view.getInt16(dataOff + 8, true), y: view.getInt16(dataOff + 10, true) };
 	ext.textContrast = view.getUint16(dataOff + 12, true);
 	rCtx.interpolationMode = view.getUint8(dataOff + 14);
-	const m = [0, 4, 8, 12, 16, 20].map((k) => view.getFloat32(dataOff + 16 + k, true)) as TransformMatrix;
-	if (m.every(Number.isFinite)) {
-		ext.tsDevice = m;
+	const m = readFiniteFloats(view, dataOff + 16, 6);
+	if (m) {
+		ext.tsDevice = m as TransformMatrix;
 	}
 }
 
@@ -836,12 +837,12 @@ export function handleEmfPlusStateRecord(
 			dropTsDevice(rCtx);
 			if (recDataSize >= 24) {
 				rCtx.worldTransform = [
-					view.getFloat32(dataOff, true),
-					view.getFloat32(dataOff + 4, true),
-					view.getFloat32(dataOff + 8, true),
-					view.getFloat32(dataOff + 12, true),
-					view.getFloat32(dataOff + 16, true),
-					view.getFloat32(dataOff + 20, true),
+					readFloat(view, dataOff),
+					readFloat(view, dataOff + 4),
+					readFloat(view, dataOff + 8),
+					readFloat(view, dataOff + 12),
+					readFloat(view, dataOff + 16),
+					readFloat(view, dataOff + 20),
 				];
 			}
 			return true;
@@ -857,12 +858,12 @@ export function handleEmfPlusStateRecord(
 			dropTsDevice(rCtx);
 			if (recDataSize >= 24) {
 				const xf: TransformMatrix = [
-					view.getFloat32(dataOff, true),
-					view.getFloat32(dataOff + 4, true),
-					view.getFloat32(dataOff + 8, true),
-					view.getFloat32(dataOff + 12, true),
-					view.getFloat32(dataOff + 16, true),
-					view.getFloat32(dataOff + 20, true),
+					readFloat(view, dataOff),
+					readFloat(view, dataOff + 4),
+					readFloat(view, dataOff + 8),
+					readFloat(view, dataOff + 12),
+					readFloat(view, dataOff + 16),
+					readFloat(view, dataOff + 20),
 				];
 				if (recFlags & 0x2000) {
 					rCtx.worldTransform = multiplyMatrix(rCtx.worldTransform, xf);
@@ -876,8 +877,8 @@ export function handleEmfPlusStateRecord(
 		case EMFPLUS_TRANSLATEWORLDTRANSFORM: {
 			dropTsDevice(rCtx);
 			if (recDataSize >= 8) {
-				const dx = view.getFloat32(dataOff, true);
-				const dy = view.getFloat32(dataOff + 4, true);
+				const dx = readFloat(view, dataOff);
+				const dy = readFloat(view, dataOff + 4);
 				const xf: TransformMatrix = [1, 0, 0, 1, dx, dy];
 				if (recFlags & 0x2000) {
 					rCtx.worldTransform = multiplyMatrix(rCtx.worldTransform, xf);
@@ -891,8 +892,8 @@ export function handleEmfPlusStateRecord(
 		case EMFPLUS_SCALEWORLDTRANSFORM: {
 			dropTsDevice(rCtx);
 			if (recDataSize >= 8) {
-				const sx = view.getFloat32(dataOff, true);
-				const sy = view.getFloat32(dataOff + 4, true);
+				const sx = readFloat(view, dataOff);
+				const sy = readFloat(view, dataOff + 4);
 				const xf: TransformMatrix = [sx, 0, 0, sy, 0, 0];
 				if (recFlags & 0x2000) {
 					rCtx.worldTransform = multiplyMatrix(rCtx.worldTransform, xf);
@@ -906,7 +907,7 @@ export function handleEmfPlusStateRecord(
 		case EMFPLUS_ROTATEWORLDTRANSFORM: {
 			dropTsDevice(rCtx);
 			if (recDataSize >= 4) {
-				rCtx.worldTransform = rotateWorldTransform(rCtx.worldTransform, view.getFloat32(dataOff, true), (recFlags & 0x2000) !== 0);
+				rCtx.worldTransform = rotateWorldTransform(rCtx.worldTransform, readFloat(view, dataOff), (recFlags & 0x2000) !== 0);
 			}
 			return true;
 		}
@@ -930,11 +931,8 @@ export function handleEmfPlusStateRecord(
 		case EMFPLUS_SETCLIPRECT: {
 			if (recDataSize >= 16) {
 				const combineMode = (recFlags >> 8) & 0x0f;
-				const cx = view.getFloat32(dataOff, true);
-				const cy = view.getFloat32(dataOff + 4, true);
-				const cw = view.getFloat32(dataOff + 8, true);
-				const ch = view.getFloat32(dataOff + 12, true);
-				const shape = transformedRectShape(cx, cy, cw, ch, plusDeviceMatrix(rCtx));
+				const { x, y, w, h } = readFloatRect(view, dataOff);
+				const shape = transformedRectShape(x, y, w, h, plusDeviceMatrix(rCtx));
 				applyPlusClipShape(rCtx, shape, combineMode, 'SetClipRect');
 			}
 			return true;
@@ -981,8 +979,8 @@ export function handleEmfPlusStateRecord(
 
 		case EMFPLUS_OFFSETCLIP: {
 			if (recDataSize >= 8) {
-				const dx = view.getFloat32(dataOff, true);
-				const dy = view.getFloat32(dataOff + 4, true);
+				const dx = readFloat(view, dataOff);
+				const dy = readFloat(view, dataOff + 4);
 				if (rCtx.clipRegion) {
 					// The offset is specified in world units; convert to a device
 					// delta via the linear part of the effective matrix.
@@ -1010,10 +1008,9 @@ export function handleEmfPlusStateRecord(
 		case EMFPLUS_BEGINCONTAINER: {
 			// DestRect, SrcRect (RectF each), StackIndex; the source unit in the flags' low byte.
 			if (recDataSize >= 36) {
-				const f = (k: number): number => view.getFloat32(dataOff + k, true);
-				const t = containerRectTransform(
-					{ x: f(0), y: f(4), w: f(8), h: f(12) },
-					{ x: f(16), y: f(20), w: f(24), h: f(28) },
+				const t = readFiniteFloats(view, dataOff, 8) && containerRectTransform(
+					readFloatRect(view, dataOff),
+					readFloatRect(view, dataOff + 16),
 					recFlags & 0xff,
 					rCtx.dpiX,
 					rCtx.dpiY,
@@ -1035,10 +1032,10 @@ export function handleEmfPlusStateRecord(
 		case EMFPLUS_SETPAGETRANSFORM: {
 			dropTsDevice(rCtx);
 			const pageUnit = recFlags & 0xff;
-			const pageScale = recDataSize >= 4 ? view.getFloat32(dataOff, true) : 1;
+			const pageScale = recDataSize >= 4 ? (readFiniteFloats(view, dataOff, 1)?.[0] ?? 0) : 1;
 			// GDI+ rejects World, an unknown unit and a scale that is not
 			// positive, keeping the page transform in force (measured).
-			if (pageUnit === UNIT_WORLD || pageUnit > UNIT_MILLIMETER || !(pageScale > 0) || !Number.isFinite(pageScale)) {
+			if (pageUnit === UNIT_WORLD || pageUnit > UNIT_MILLIMETER || !(pageScale > 0)) {
 				emfLog(`SetPageTransform: ignored unit=${pageUnit}, scale=${pageScale}`);
 				return true;
 			}

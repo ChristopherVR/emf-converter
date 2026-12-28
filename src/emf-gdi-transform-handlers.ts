@@ -15,6 +15,7 @@ import {
 } from './emf-constants';
 import { activateGdiMappingMode } from './emf-gdi-coord';
 import type { EmfGdiReplayCtx, TransformMatrix } from './emf-types';
+import { readFloat } from './read-float';
 import { MM_ANISOTROPIC, MM_TEXT, type WmfMapping, extentsSettable, fixIsotropic, scaleViewportExt, scaleWindowExt, setMapMode } from './wmf-mapping';
 
 // ---------------------------------------------------------------------------
@@ -188,12 +189,12 @@ function handleWorldTransformRecord(
 		case EMR_SETWORLDTRANSFORM: {
 			if (recSize >= 32) {
 				state.worldTransform = [
-					view.getFloat32(dataOff, true),
-					view.getFloat32(dataOff + 4, true),
-					view.getFloat32(dataOff + 8, true),
-					view.getFloat32(dataOff + 12, true),
-					view.getFloat32(dataOff + 16, true),
-					view.getFloat32(dataOff + 20, true),
+					readFloat(view, dataOff),
+					readFloat(view, dataOff + 4),
+					readFloat(view, dataOff + 8),
+					readFloat(view, dataOff + 12),
+					readFloat(view, dataOff + 16),
+					readFloat(view, dataOff + 20),
 				];
 			}
 			return true;
@@ -205,12 +206,12 @@ function handleWorldTransformRecord(
 					state.worldTransform = [1, 0, 0, 1, 0, 0];
 				} else if (mode === 2 || mode === 3) {
 					const xf: TransformMatrix = [
-						view.getFloat32(dataOff, true),
-						view.getFloat32(dataOff + 4, true),
-						view.getFloat32(dataOff + 8, true),
-						view.getFloat32(dataOff + 12, true),
-						view.getFloat32(dataOff + 16, true),
-						view.getFloat32(dataOff + 20, true),
+						readFloat(view, dataOff),
+						readFloat(view, dataOff + 4),
+						readFloat(view, dataOff + 8),
+						readFloat(view, dataOff + 12),
+						readFloat(view, dataOff + 16),
+						readFloat(view, dataOff + 20),
 					];
 					const [a1, b1, c1, d1, e1, f1] = state.worldTransform;
 					if (mode === 2) {

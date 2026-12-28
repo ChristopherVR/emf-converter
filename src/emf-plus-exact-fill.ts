@@ -30,6 +30,8 @@
  * @module emf-plus-exact-fill
  */
 
+import { checkBudget } from './abort-budget';
+import { isTooLargeShape } from './emf-plus-bezier';
 import { canvasGetImageData, canvasPutImageData, createImageDataCompat, createTempCanvas } from './emf-canvas-helpers';
 import { packRgbaWord } from './emf-color-helpers';
 import { flattenBezierGdiplus, gdiplusFix } from './emf-plus-bezier';
@@ -327,6 +329,7 @@ function tileBitmapSampler(
 		const ys = new Float64Array(w);
 		if (!turned) textureRowPositions(inv, px, 0, xs, ys);
 		for (let j = 0; j < h; j++) {
+			checkBudget();
 			if (turned) textureRowPositions(inv, px, py + j, xs, ys);
 			else ys.fill(ky * (py + j - y0));
 			for (let i = 0; i < w; i++) {
@@ -417,6 +420,7 @@ export function pathGradientSampler(
 		// With the fill's coverage the converters are asked for the spans of the shape, one scanline run at a time, not for its bounding box.
 		const spans = coverage !== undefined && !(tile && !inside);
 		for (let j = 0; j < h; j++) {
+			checkBudget();
 			const dy = y0 + j;
 			let runEnd = -1;
 			for (let i = 0; i < w; i++) {
@@ -881,7 +885,10 @@ function fillPlusShapeGdiplus(
 	let figures: FixFigure[] | null = null;
 	try {
 		figures = recordPlusFigures(buildPath, device, mode === 'aliased');
-	} catch {
+	} catch (error) {
+		if (isTooLargeShape(error)) {
+			return true;
+		}
 		figures = null;
 	}
 	if (figures) {

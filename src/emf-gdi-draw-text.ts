@@ -35,6 +35,7 @@ import {
 	applyTextJustification,
 } from './emf-gdi-text-layout';
 import type { CanvasContext, DrawState, EmfGdiReplayCtx } from './emf-types';
+import { readFloat } from './read-float';
 
 type HAlign = 'left' | 'center' | 'right';
 
@@ -92,8 +93,8 @@ function drawWithFontEngine(rCtx: EmfGdiReplayCtx, offset: number, dataOff: numb
 	}
 	// GM_COMPATIBLE records store the device's exScale / eyScale; native playback draws their text through
 	// diag(eyScale / exScale, 1) (patching the two equal removes the effect: see `playbackStretchReacts`).
-	const exScale = view.getFloat32(dataOff + 20, true);
-	const eyScale = view.getFloat32(dataOff + 24, true);
+	const exScale = readFloat(view, dataOff + 20);
+	const eyScale = readFloat(view, dataOff + 24);
 	const playbackStretch = view.getUint32(dataOff + 16, true) === 1 && exScale > 0 && eyScale > 0 ? eyScale / exScale : undefined;
 	const adv = drawGdiTextCall(ctx, fonts, state, {
 		playbackStretch,

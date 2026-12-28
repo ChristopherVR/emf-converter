@@ -62,8 +62,12 @@ interface FanEdge {
 	/** First and one past the last scanline. */
 	yStart: number;
 	yEnd: number;
-	/** The pixel x of each scanline `yStart + k`. */
-	xs: Int32Array;
+	/** The pixel x on scanline `yStart`, its whole step per scanline, and the error term (in `[-dy, 0)`) with its step. */
+	x: number;
+	quotient: number;
+	error: number;
+	remainder: number;
+	dy: number;
 	/** The parameter is measured along x (an x-major edge) or y. */
 	xMajor: boolean;
 	/** The floor of the edge's first vertex (in its original direction) on the major axis. */
@@ -142,21 +146,13 @@ function buildEdge(kind: number, x0: number, y0: number, x1: number, y1: number)
 		error -= (16 - fx) * dy;
 		sx += 15;
 	}
-	let x = sx >> 4;
-	error >>= 4;
-	const xs = new Int32Array(yEnd - yStart);
-	for (let k = 0; k < xs.length; k++) {
-		xs[k] = x;
-		x += quotient;
-		const e = error + remainder;
-		if (e >= 0) {
-			error = e - dy;
-			x += 1;
-		} else {
-			error = e;
-		}
-	}
-	return { kind, yStart, yEnd, xs, xMajor, origin, steps };
+	return { kind, yStart, yEnd, x: sx >> 4, quotient, error: error >> 4, remainder, dy, xMajor, origin, steps };
+}
+
+/** The edge's pixel x on scanline `y`: stepped by the quotient, and by one more each time the error term reaches zero. */
+function edgeX(e: FanEdge, y: number): number {
+	const k = y - e.yStart;
+	return e.x + k * e.quotient + Math.floor((e.error + k * e.remainder) / e.dy) + 1;
 }
 
 /** One scanline of a fan triangle: native's premultiplied ARGB bytes (four per pixel) of `[xl, xl + n)`. */
@@ -181,7 +177,6 @@ export interface FanShading {
 export class FanTriangle {
 	private readonly edges: FanEdge[] = [];
 	private readonly colors: [PremultipliedColor, PremultipliedColor, PremultipliedColor];
-	private readonly rows = new Map<number | string, FanRow | null>();
 	readonly yMin: number;
 	readonly yMax: number;
 
@@ -216,16 +211,6 @@ export class FanTriangle {
 	 */
 	row(y: number, clipLeft = -UNCLIPPED, clipRight = UNCLIPPED): FanRow | null {
 		if (y < this.yMin || y >= this.yMax) return null;
-		const key = clipLeft === -UNCLIPPED && clipRight === UNCLIPPED ? y : `${y}:${clipLeft}:${clipRight}`;
-		let cached = this.rows.get(key);
-		if (cached === undefined) {
-			cached = this.computeRow(y, clipLeft, clipRight);
-			this.rows.set(key, cached);
-		}
-		return cached;
-	}
-
-	private computeRow(y: number, clipLeft: number, clipRight: number): FanRow | null {
 		const active: FanEdge[] = [];
 		for (const e of this.edges) {
 			if (y >= e.yStart && y < e.yEnd) active.push(e);
@@ -233,9 +218,9 @@ export class FanTriangle {
 		if (active.length < 2) return null;
 		let first = active[0];
 		let second = active[1];
-		if (first.xs[y - first.yStart] > second.xs[y - second.yStart]) [first, second] = [second, first];
-		const xl = first.xs[y - first.yStart];
-		const xr = second.xs[y - second.yStart];
+		if (edgeX(first, y) > edgeX(second, y)) [first, second] = [second, first];
+		const xl = edgeX(first, y);
+		const xr = edgeX(second, y);
 		if (xl === xr) return null;
 		const [aL, bL] = this.weights(first, y);
 		let [aR, bR] = this.weights(second, y);
@@ -294,7 +279,7 @@ export class FanTriangle {
 
 	/** The weights `(a, b)` of vertices i and i + 1 at the edge's pixel on scanline `y`. */
 	private weights(e: FanEdge, y: number): [number, number] {
-		const c = e.xMajor ? e.xs[y - e.yStart] : y;
+		const c = e.xMajor ? edgeX(e, y) : y;
 		const t = div(Math.abs(c - e.origin), e.steps);
 		if (e.kind === 0) return [t, 0];
 		if (e.kind === 1) return [sub(1, t), t];

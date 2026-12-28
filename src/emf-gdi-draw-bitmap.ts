@@ -30,11 +30,13 @@ import { fixPoint } from './emf-gdi-raster-shapes';
 import { ditherQuantize, ditherStartX, ditherStartY, ditherThreshold } from './emf-gdi-halftone-dither';
 import { HALFTONE, stretchGdi, stretchHalftone } from './emf-gdi-stretch';
 import { emfWarn } from './emf-logging';
+import { surfaceSize } from './emf-rop2-exact';
 import { drawBlendLayers, splitUnknownDestination, unknownDestination, type BlendLayer } from './emf-rop2-exact';
 import { rewritePixels } from './emf-rop2-exact';
 import { applyRop3, classifyRop3, clampPositiveRect, evalRop3, rop3Index, rop3Operands } from './emf-rop3';
 import type { Rop3Pattern, Rop3Plan } from './emf-rop3';
 import type { CanvasContext, EmfGdiReplayCtx } from './emf-types';
+import { readFloat } from './read-float';
 import { canReadBack } from './svg-capabilities';
 
 /** A decoded blit: destination rect (canvas px, may be negative) and optional source. */
@@ -102,6 +104,39 @@ export function patternOperand(rCtx: EmfGdiReplayCtx, brush: RealizedBrush): Rop
  * `emf-gdi-stretch.ts`): the non-HALFTONE modes exactly like GDI, HALFTONE
  * like Windows' halftone engine, which also applies the colour adjustment.
  */
+/** Above this many destination pixels only those on the canvas are computed. */
+const MAX_STRETCH_PIXELS = 64 * 1024 * 1024;
+/** A canvas has no longer side than this in any environment. */
+const MAX_STRETCH_SIDE = 65536;
+/** Source or destination pixels up to which a HALFTONE stretch is smoothed (it holds up to 20 bytes for each). */
+const MAX_HALFTONE_PIXELS = 100 * 1024 * 1024;
+
+/**
+ * How to stretch a bitmap whose record asks for an extreme size: `part` is
+ * the piece of the destination that lies on the canvas, when the whole is too
+ * large to compute, and `smooth` is false when HALFTONE has to give way to
+ * the nearest source pixel.
+ */
+function stretchLimits(
+	target: CanvasContext,
+	src: { width: number; height: number },
+	req: BlitRequest,
+	left: number,
+	top: number,
+): { smooth: boolean; part?: { x: number; y: number; w: number; h: number } } {
+	const w = Math.round(Math.abs(req.dw));
+	const h = Math.round(Math.abs(req.dh));
+	const size = surfaceSize(target);
+	const source = Math.round(Math.abs(req.sw)) * Math.round(Math.abs(req.sh));
+	const smooth = w * h <= MAX_HALFTONE_PIXELS && source <= Math.max(MAX_HALFTONE_PIXELS / 4, 2 * src.width * src.height) && Math.max(w, h) <= MAX_STRETCH_SIDE;
+	if (!size || (w * h <= MAX_STRETCH_PIXELS && Math.max(w, h) <= MAX_STRETCH_SIDE)) {
+		return { smooth };
+	}
+	const x = Math.min(w, Math.max(0, -left));
+	const y = Math.min(h, Math.max(0, -top));
+	return { smooth, part: { x, y, w: Math.max(0, Math.min(w, size.w - left) - x), h: Math.max(0, Math.min(h, size.h - top) - y) } };
+}
+
 function drawSourceMapped(
 	target: CanvasContext,
 	decoded: DecodedSource,
@@ -114,8 +149,9 @@ function drawSourceMapped(
 ): void {
 	const dLeft = Math.min(req.dx, req.dx + req.dw) - offsetX;
 	const dTop = Math.min(req.dy, req.dy + req.dh) - offsetY;
+	const { smooth, part } = stretchLimits(target, decoded.pixels, req, Math.round(dLeft), Math.round(dTop));
 	const px =
-		mode === HALFTONE
+		mode === HALFTONE && smooth
 			? stretchHalftone(
 				decoded.pixels, req.sx, req.sy, req.sw, req.sh, req.dw, req.dh,
 				decoded.adjust, decoded.adjustAfterSampling, req.dibOrigin === 'bottom-left',
@@ -124,7 +160,7 @@ function drawSourceMapped(
 					: undefined,
 				decoded.curves,
 			)
-			: stretchGdi(decoded.pixels, req.sx, req.sy, req.sw, req.sh, req.dw, req.dh, mode);
+			: stretchGdi(decoded.pixels, req.sx, req.sy, req.sw, req.sh, req.dw, req.dh, mode, part);
 	if (px.width === 0 || px.height === 0) {
 		return;
 	}
@@ -137,7 +173,7 @@ function drawSourceMapped(
 	// Canvas pixels, whatever transform a nested metafile's host left active.
 	target.setTransform(1, 0, 0, 1, 0, 0);
 	target.globalCompositeOperation = 'source-over';
-	canvasDrawImage(target, tile.canvas, Math.round(dLeft), Math.round(dTop), px.width, px.height);
+	canvasDrawImage(target, tile.canvas, Math.round(dLeft) + (part?.x ?? 0), Math.round(dTop) + (part?.y ?? 0), px.width, px.height);
 	target.restore();
 }
 
@@ -685,12 +721,12 @@ function handleBlt(
 	const rop = view.getUint32(dataOff + 32, true);
 	const xSrc = view.getInt32(dataOff + 36, true);
 	const ySrc = view.getInt32(dataOff + 40, true);
-	const m11 = view.getFloat32(dataOff + 44, true);
-	const m12 = view.getFloat32(dataOff + 48, true);
-	const m21 = view.getFloat32(dataOff + 52, true);
-	const m22 = view.getFloat32(dataOff + 56, true);
-	const mdx = view.getFloat32(dataOff + 60, true);
-	const mdy = view.getFloat32(dataOff + 64, true);
+	const m11 = readFloat(view, dataOff + 44);
+	const m12 = readFloat(view, dataOff + 48);
+	const m21 = readFloat(view, dataOff + 52);
+	const m22 = readFloat(view, dataOff + 56);
+	const mdx = readFloat(view, dataOff + 60);
+	const mdy = readFloat(view, dataOff + 64);
 	const cxSrc = stretch ? view.getInt32(dataOff + 92, true) : cxDest;
 	const cySrc = stretch ? view.getInt32(dataOff + 96, true) : cyDest;
 	const source =

@@ -90,8 +90,8 @@ function reset(acc: ContinuationAccumulator): void {
 
 /** Appends one chunk, skipping a leading `TotalObjectSize` when present. */
 function append(acc: ContinuationAccumulator, view: DataView, dataOff: number, recDataSize: number): void {
-	const buffer = acc.continuationBuffer;
-	if (!buffer) {
+	const chunks = acc.continuationBuffer;
+	if (!chunks) {
 		return;
 	}
 	let start = dataOff;
@@ -101,22 +101,38 @@ function append(acc: ContinuationAccumulator, view: DataView, dataOff: number, r
 		size -= 4;
 	}
 	const n = Math.max(0, Math.min(size, acc.continuationTotalSize - acc.continuationOffset));
-	buffer.set(new Uint8Array(view.buffer, view.byteOffset + start, n), acc.continuationOffset);
+	if (n > 0) {
+		chunks.push(new Uint8Array(view.buffer, view.byteOffset + start, n));
+	}
 	acc.continuationOffset += n;
 }
 
-/** Hands out the finished object and resets `acc`. */
+/**
+ * Hands out the finished object and resets `acc`. A run that ends early
+ * keeps its announced size, zero filled, when at least half of it arrived;
+ * otherwise only what arrived, so that small records cannot claim memory.
+ */
 function finish(acc: ContinuationAccumulator, objectId: number): AssembledEmfPlusObject | null {
-	const buffer = acc.continuationBuffer;
-	const out: AssembledEmfPlusObject | null = buffer
-		? {
-				view: new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength),
-				flags: (acc.continuationObjectType << 8) | objectId,
-				dataOff: 0,
-				dataSize: acc.continuationTotalSize,
-				cacheKey: acc.continuationKey ?? -1,
-			}
-		: null;
+	const chunks = acc.continuationBuffer;
+	if (!chunks) {
+		reset(acc);
+		return null;
+	}
+	const received = acc.continuationOffset;
+	const size = received * 2 >= acc.continuationTotalSize ? acc.continuationTotalSize : received;
+	const buffer = new Uint8Array(size);
+	let at = 0;
+	for (const chunk of chunks) {
+		buffer.set(chunk, at);
+		at += chunk.length;
+	}
+	const out: AssembledEmfPlusObject = {
+		view: new DataView(buffer.buffer),
+		flags: (acc.continuationObjectType << 8) | objectId,
+		dataOff: 0,
+		dataSize: size,
+		cacheKey: acc.continuationKey ?? -1,
+	};
 	reset(acc);
 	return out;
 }
@@ -159,7 +175,8 @@ export function feedEmfPlusObjectRecord(
 			);
 			return null;
 		}
-		acc.continuationBuffer = new Uint8Array(totalSize);
+		// Allocated once the run is complete (finish): the claimed size alone costs nothing.
+		acc.continuationBuffer = [];
 		acc.continuationObjectId = objectId;
 		acc.continuationObjectType = (recFlags >> 8) & 0x7f;
 		acc.continuationTotalSize = totalSize;

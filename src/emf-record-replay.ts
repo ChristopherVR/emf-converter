@@ -26,7 +26,8 @@ import { parseEmfHeader } from './emf-header-parser';
 import { DEBUG_EMF, emfLog } from './emf-logging';
 import { registerNestedMetafileReplayer } from './emf-plus-draw-image';
 import { replayEmfPlusRecordsSteps } from './emf-plus-replay';
-import { checkBudget, runToEnd, yieldDue } from './abort-budget';
+import { checkBudget, leaveOutRecord, runToEnd, yieldDue } from './abort-budget';
+import { pollDrawing } from './drawing-poll';
 import type {
 	CanvasContext,
 	EmfBounds,
@@ -183,6 +184,7 @@ export function* replayEmfRecordsSteps(
 
 	while (offset + 8 <= maxOffset && recordCount < maxRecords) {
 		checkBudget();
+		pollDrawing(ctx);
 		if (yieldDue()) {
 			yield;
 		}
@@ -304,13 +306,17 @@ export function* replayEmfRecordsSteps(
 		}
 
 		// --- delegate to handler modules ---
-		const handled =
-			handleEmfGdiStateRecord(rCtx, recType, offset, dataOff, recSize) ||
-			handleEmfGdiDrawRecord(rCtx, recType, offset, dataOff, recSize) ||
-			handleEmfGdiPolyPathRecord(rCtx, recType, offset, dataOff, recSize);
+		try {
+			const handled =
+				handleEmfGdiStateRecord(rCtx, recType, offset, dataOff, recSize) ||
+				handleEmfGdiDrawRecord(rCtx, recType, offset, dataOff, recSize) ||
+				handleEmfGdiPolyPathRecord(rCtx, recType, offset, dataOff, recSize);
 
-		if (!handled) {
-			console.warn(`[emf-converter] Unhandled EMR record type: ${recType}`);
+			if (!handled) {
+				console.warn(`[emf-converter] Unhandled EMR record type: ${recType}`);
+			}
+		} catch (error) {
+			leaveOutRecord(ctx, error);
 		}
 
 		offset += recSize;

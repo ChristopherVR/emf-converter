@@ -26,6 +26,7 @@ import { handleEmfPaletteRecord, readRawColorRef, resolveColorRef, setColorRefSl
 import { handleEmfTransformRecord } from './emf-gdi-transform-handlers';
 import type { EmfGdiReplayCtx } from './emf-types';
 import { cloneState } from './emf-types';
+import { readFiniteFloats } from './read-float';
 
 // ---------------------------------------------------------------------------
 // Main handler
@@ -173,8 +174,8 @@ export function handleEmfGdiStateRecord(
 		case EMR_SETMITERLIMIT: {
 			// Windows records the limit as a 32-bit float (the GDI API's type).
 			if (recSize >= 12) {
-				const limit = view.getFloat32(dataOff, true);
-				state.miterLimit = Number.isFinite(limit) && limit >= 1 ? limit : Math.max(1, view.getUint32(dataOff, true));
+				const limit = readFiniteFloats(view, dataOff, 1)?.[0];
+				state.miterLimit = limit !== undefined && limit >= 1 ? limit : Math.max(1, view.getUint32(dataOff, true));
 			}
 			return true;
 		}

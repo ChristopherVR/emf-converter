@@ -37,6 +37,7 @@ import type {
 	EmfPlusTextureCache,
 	TransformMatrix,
 } from './emf-types';
+import { readFloat, readFloatRect } from './read-float';
 
 // BrushData flags (MS-EMFPLUS 2.1.2.1)
 const BRUSH_DATA_PATH = 0x00000001;
@@ -63,12 +64,12 @@ export function looksLikeGraphicsVersion(v: number): boolean {
 
 function readTransform(view: DataView, off: number): TransformMatrix {
 	return [
-		view.getFloat32(off, true),
-		view.getFloat32(off + 4, true),
-		view.getFloat32(off + 8, true),
-		view.getFloat32(off + 12, true),
-		view.getFloat32(off + 16, true),
-		view.getFloat32(off + 20, true),
+		readFloat(view, off),
+		readFloat(view, off + 4),
+		readFloat(view, off + 8),
+		readFloat(view, off + 12),
+		readFloat(view, off + 16),
+		readFloat(view, off + 20),
 	];
 }
 
@@ -129,7 +130,7 @@ function readPresetColors(
 	for (let i = 0; i < count; i++) {
 		const argb = view.getUint32(colOff + i * 4, true);
 		stops.push({
-			offset: view.getFloat32(posOff + i * 4, true),
+			offset: readFloat(view, posOff + i * 4),
 			color: argbToRgba(argb),
 			argb,
 		});
@@ -162,8 +163,8 @@ function readBlendFactors(
 	const entries: Array<{ pos: number; factor: number }> = [];
 	for (let i = 0; i < count; i++) {
 		entries.push({
-			pos: view.getFloat32(posOff + i * 4, true),
-			factor: view.getFloat32(facOff + i * 4, true),
+			pos: readFloat(view, posOff + i * 4),
+			factor: readFloat(view, facOff + i * 4),
 		});
 	}
 	return { entries, next };
@@ -180,10 +181,7 @@ function parseLinearGradient(view: DataView, b: number, end: number): EmfPlusBru
 	}
 	const flags = view.getUint32(b, true);
 	const wrapMode = readWrapMode(view.getUint32(b + 4, true));
-	const rx = view.getFloat32(b + 8, true);
-	const ry = view.getFloat32(b + 12, true);
-	const rw = view.getFloat32(b + 16, true);
-	const rh = view.getFloat32(b + 20, true);
+	const { x: rx, y: ry, w: rw, h: rh } = readFloatRect(view, b + 8);
 	const startArgb = view.getUint32(b + 24, true);
 	const endArgb = view.getUint32(b + 28, true);
 	// Reserved1/Reserved2 occupy b+32..b+39; optional data follows.
@@ -411,8 +409,8 @@ function parsePathGradient(view: DataView, b: number, end: number): EmfPlusBrush
 	const flags = view.getUint32(b, true);
 	const wrapMode = readWrapMode(view.getUint32(b + 4, true));
 	const centerArgb = view.getUint32(b + 8, true);
-	let cx = view.getFloat32(b + 12, true);
-	let cy = view.getFloat32(b + 16, true);
+	let cx = readFloat(view, b + 12);
+	let cy = readFloat(view, b + 16);
 	const surroundCount = view.getUint32(b + 20, true);
 	if (surroundCount > MAX_GRADIENT_ELEMENTS) {
 		return { kind: 'plus-brush', color: argbToRgba(centerArgb) };
@@ -464,8 +462,8 @@ function parsePathGradient(view: DataView, b: number, end: number): EmfPlusBrush
 		if (ptCount > 0 && ptCount <= MAX_GRADIENT_ELEMENTS && o + ptCount * 8 <= end) {
 			for (let i = 0; i < ptCount; i++) {
 				boundaryPts.push({
-					x: view.getFloat32(o + i * 8, true),
-					y: view.getFloat32(o + i * 8 + 4, true),
+					x: readFloat(view, o + i * 8),
+					y: readFloat(view, o + i * 8 + 4),
 				});
 				boundaryArgb.push(surroundAt(i));
 			}
@@ -523,7 +521,7 @@ function parsePathGradient(view: DataView, b: number, end: number): EmfPlusBrush
 	}
 	let focus: EmfPlusPathGradientShape['focus'] = null;
 	if (flags & BRUSH_DATA_FOCUS_SCALES && o + 12 <= end && view.getUint32(o, true) === 2) {
-		focus = { x: view.getFloat32(o + 4, true), y: view.getFloat32(o + 8, true) };
+		focus = { x: readFloat(view, o + 4), y: readFloat(view, o + 8) };
 	}
 
 	// Radius: farthest boundary point from the centre.

@@ -33,6 +33,7 @@
  * @module emf-clip-scanline
  */
 
+import { checkBudget, checkBudgetAt } from './abort-budget';
 import type { ClipCombineOp, ClipPathCmd, ClipRegion, ClipShape } from './emf-clip-region';
 
 // ---------------------------------------------------------------------------
@@ -172,7 +173,9 @@ export function flattenClipCmds(cmds: ClipPathCmd[]): number[][] {
 		cy = y;
 	};
 
+	let round = 0;
 	for (const c of cmds) {
+		checkBudgetAt(round++);
 		switch (c.op) {
 			case 'moveTo':
 				moveTo(c.x, c.y);
@@ -397,6 +400,7 @@ function shapeRowSpans(
 	const xs: Array<{ x: number; dir: number }> = [];
 
 	for (let row = dom.y0; row < dom.y1; row++) {
+		checkBudget();
 		while (next < edges.length && edges[next].row0 === row) {
 			active.push(edges[next++]);
 		}

@@ -10,6 +10,7 @@ import { decodeEmfPlusBitmapPixels } from './emf-plus-bitmap-decoder';
 import { looksLikeGraphicsVersion, parseEmfPlusBrushObject } from './emf-plus-brush-parser';
 import { parseCustomLineCap } from './emf-plus-custom-cap';
 import type { EmfPlusObject, EmfPlusPen, EmfPlusTextureCache, TransformMatrix } from './emf-types';
+import { readFloat } from './read-float';
 
 // ---------------------------------------------------------------------------
 // Pen object parser
@@ -59,7 +60,7 @@ export function parseEmfPlusPenObject(
 	// PenWidth sits at +16 and the optional data at +20 in both layouts.
 	const hasVersion = looksLikeGraphicsVersion(view.getUint32(dataOff, true));
 	const penFlags = view.getUint32(dataOff + (hasVersion ? 8 : 4), true);
-	const penWidth = view.getFloat32(dataOff + 16, true);
+	const penWidth = readFloat(view, dataOff + 16);
 	let o = dataOff + 20;
 	const u32 = (): number | undefined => {
 		if (o + 4 > end) {
@@ -73,7 +74,7 @@ export function parseEmfPlusPenObject(
 		if (o + 4 > end) {
 			return undefined;
 		}
-		const v = view.getFloat32(o, true);
+		const v = readFloat(view, o);
 		o += 4;
 		return v;
 	};
@@ -84,7 +85,7 @@ export function parseEmfPlusPenObject(
 	}
 	if (penFlags & PEN_TRANSFORM) {
 		if (o + 24 <= end) {
-			pen.transform = [0, 4, 8, 12, 16, 20].map((k) => view.getFloat32(o + k, true)) as TransformMatrix;
+			pen.transform = [0, 4, 8, 12, 16, 20].map((k) => readFloat(view, o + k)) as TransformMatrix;
 		}
 		o += 24;
 	}
@@ -112,7 +113,7 @@ export function parseEmfPlusPenObject(
 	if (penFlags & PEN_DASHED_LINE) {
 		const n = u32() ?? 0;
 		if (n > 0 && n <= MAX_PEN_ARRAY && o + n * 4 <= end) {
-			pen.dashPattern = Array.from({ length: n }, (_, k) => view.getFloat32(o + k * 4, true));
+			pen.dashPattern = Array.from({ length: n }, (_, k) => readFloat(view, o + k * 4));
 			// A custom pattern implies DashStyleCustom even without a LineStyle.
 			if (!(penFlags & PEN_LINE_STYLE)) {
 				pen.dashStyle = 5;
@@ -126,7 +127,7 @@ export function parseEmfPlusPenObject(
 	if (penFlags & PEN_COMPOUND_LINE) {
 		const n = u32() ?? 0;
 		if (n >= 2 && n <= MAX_PEN_ARRAY && o + n * 4 <= end) {
-			pen.compound = Array.from({ length: n }, (_, k) => view.getFloat32(o + k * 4, true));
+			pen.compound = Array.from({ length: n }, (_, k) => readFloat(view, o + k * 4));
 		}
 		o += Math.min(n, MAX_PEN_ARRAY) * 4;
 	}
@@ -329,7 +330,7 @@ export function parseEmfPlusFontObject(
 	if (recDataSize < 28) {
 		return null;
 	}
-	const emSize = view.getFloat32(dataOff + 4, true);
+	const emSize = readFloat(view, dataOff + 4);
 	const unit = view.getUint32(dataOff + 8, true);
 	const styleFlags = view.getInt32(dataOff + 12, true);
 	const nameLen = view.getUint32(dataOff + 20, true);

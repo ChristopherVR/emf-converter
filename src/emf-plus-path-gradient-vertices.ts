@@ -17,7 +17,8 @@
  * @module emf-plus-path-gradient-vertices
  */
 
-import { FanTriangle, fanTransform, premultipliedColor, unpremultipliedArgb, type FanShading } from './emf-plus-path-gradient-fan';
+import { checkBudget } from './abort-budget';
+import { FanTriangle, fanTransform, premultipliedColor, unpremultipliedArgb, type FanRow, type FanShading } from './emf-plus-path-gradient-fan';
 import { blendAdjuster, presetRamp } from './emf-plus-path-gradient-curves';
 import type { EmfPlusPathGradientShape, TransformMatrix } from './emf-types';
 
@@ -25,6 +26,8 @@ import type { EmfPlusPathGradientShape, TransformMatrix } from './emf-types';
 export interface VertexGradient {
 	/** The fan, one triangle per boundary edge, in painting order (later triangles paint over earlier ones). */
 	triangles: FanTriangle[];
+	/** The triangles' pixels on the scanline and window asked for last, in painting order; pixels are read row by row. */
+	current?: { y: number; clipLeft: number | undefined; clipRight: number | undefined; rows: FanRow[] };
 }
 
 /**
@@ -66,12 +69,24 @@ export function prepareVertexGradient(shape: EmfPlusPathGradientShape, full: Tra
  * for a straight-alpha ARGB bitmap (see {@link unpremultipliedArgb}).
  */
 export function vertexGradientColorAt(g: VertexGradient, px: number, py: number, clipLeft?: number, clipRight?: number, bitmap = false): number | null {
-	let result: number | null = null;
-	for (const t of g.triangles) {
-		const row = t.row(py, clipLeft, clipRight);
-		if (!row || px < row.xl || px >= row.xl + row.n) continue;
-		const o = (px - row.xl) * 4;
-		result = unpremultipliedArgb(row.argb[o], row.argb[o + 1], row.argb[o + 2], row.argb[o + 3], bitmap);
+	let current = g.current;
+	if (!current || current.y !== py || current.clipLeft !== clipLeft || current.clipRight !== clipRight) {
+		const rows: FanRow[] = [];
+		for (const t of g.triangles) {
+			const row = t.row(py, clipLeft, clipRight);
+			if (row) {
+				rows.push(row);
+				checkBudget();
+			}
+		}
+		current = { y: py, clipLeft, clipRight, rows };
+		g.current = current;
 	}
-	return result;
+	for (let i = current.rows.length - 1; i >= 0; i--) {
+		const row = current.rows[i];
+		if (px < row.xl || px >= row.xl + row.n) continue;
+		const o = (px - row.xl) * 4;
+		return unpremultipliedArgb(row.argb[o], row.argb[o + 1], row.argb[o + 2], row.argb[o + 3], bitmap);
+	}
+	return null;
 }
