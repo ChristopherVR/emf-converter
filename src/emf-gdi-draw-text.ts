@@ -144,28 +144,29 @@ function verticalBaseline(textAlign: number): CanvasTextBaseline {
 
 /** The average letter of an ordinary font, in ems. A LOGFONT says how wide it shall be (`lfWidth`). */
 const AVERAGE_LETTER = 0.45;
-/** How far fonts and the measure of a text are from that average, measured over nine Windows fonts. */
+/** How far fonts and the measure of a text are from that average, measured over the fonts of Windows and Office. */
 const LETTER_TOLERANCE = 1.3;
 
 /**
  * The words, or the single letters, of a run whose font has a width of its own, and how far to stretch each. The advances GDI
  * recorded are those of the stretched font, so a word is as wide as they say, whatever font draws it. But a program can also
  * put space between the letters. There is more room than letters of that width need then, and each letter is stretched by
- * itself. The spaces between words count for neither: they are wider in justified text. Null when the letters have their
- * natural width.
+ * itself, as where they go backwards or lie on top of each other, so that a word has no width to fit it to. The spaces between
+ * words count for neither: they are wider in justified text. Null when the letters have their natural width.
  */
 function stretchedPieces(ctx: CanvasContext, text: string, dx: number[], letterWidth: number, size: number) {
 	const offsets = [...cumulativeGlyphOffsets(dx), totalGlyphAdvance(dx)];
-	const pieces = (pattern: RegExp) => [...text.matchAll(pattern)].map(({ 0: piece, index }) => {
+	const pieces = (pattern: RegExp, scale?: number) => [...text.matchAll(pattern)].map(({ 0: piece, index }) => {
 		const at = offsets[index];
 		const width = offsets[index + piece.length] - at;
-		return { piece, at, width, scale: width / ctx.measureText(piece).width, fitted: true };
-	}).filter(({ width, scale }) => width > 0 && scale < Infinity);
-	const words = pieces(/\S+/g);
-	const room = words.reduce((sum, { width }) => sum + width, 0) / words.reduce((sum, { width, scale }) => sum + width / scale, 0);
+		return { piece, at, width, scale: scale ?? width / ctx.measureText(piece.replace(/\p{M}/gu, '')).width, fitted: !scale };
+	});
 	const scale = letterWidth / (AVERAGE_LETTER * size);
+	const words = pieces(/\S+/g);
+	const fits = dx.every((advance) => advance >= 0) && words.every((word) => word.width > 0 && word.scale < Infinity);
+	const room = fits ? words.reduce((sum, { width }) => sum + width, 0) / words.reduce((sum, { width, scale }) => sum + width / scale, 0) : Infinity;
 	if (room > scale * LETTER_TOLERANCE) {
-		return scale * LETTER_TOLERANCE > 1 ? null : pieces(/\S/gu).map((letter) => ({ ...letter, scale, fitted: false }));
+		return scale * LETTER_TOLERANCE > 1 ? null : pieces(/\S\p{M}*/gu, scale);
 	}
 	// The letters of Courier New are a third wider than the average by nature.
 	return room < 0.9 || scale > 1.4 ? words : null;

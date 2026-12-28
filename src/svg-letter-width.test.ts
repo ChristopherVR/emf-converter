@@ -2,8 +2,8 @@ import { expect, it } from 'vitest';
 import { convertMetafileToSvgTree } from './index';
 import type { SvgNode } from './svg-tree';
 
-/** An EMF with one text in Arial of the given LOGFONT width, with the advances GDI recorded for it. */
-function emf(letterWidth: number, text: string, dx: number[]): ArrayBuffer {
+/** An EMF with one text in a font of 40 pixels and the given LOGFONT width, with the advances GDI recorded for it. */
+function emf(letterWidth: number, text: string, dx: number[], face: string): ArrayBuffer {
 	const font = 12 + 92 + 228;
 	const chars = Math.ceil((text.length * 2) / 4) * 4;
 	const run = 76 + chars + text.length * 4;
@@ -13,7 +13,7 @@ function emf(letterWidth: number, text: string, dx: number[]): ArrayBuffer {
 	u32(0, 1, 88, 0, 0, 399, 99, 0, 0, 10_583, 2646, 0x464d4520, 0x10000, view.byteLength, 5, 2, 0, 0, 0, 1920, 1080, 508, 286);
 	let at = 88;
 	u32(at, 82, font, 1, -40, letterWidth, 0, 0, 400);
-	[...'Arial'].forEach((c, i) => view.setUint16(at + 40 + i * 2, c.charCodeAt(0), true));
+	[...face].forEach((c, i) => view.setUint16(at + 40 + i * 2, c.charCodeAt(0), true));
 	at += font;
 	u32(at, 37, 12, 1);
 	at += 12;
@@ -25,13 +25,13 @@ function emf(letterWidth: number, text: string, dx: number[]): ArrayBuffer {
 	return view.buffer as ArrayBuffer;
 }
 
-const texts = async (width: number, text = 'KC11', dx = [19, 21, 16, 16]) => {
+const texts = async (width: number, text = 'KC11', dx = [19, 21, 16, 16], face = 'Arial') => {
 	const found: SvgNode[] = [];
 	const visit = (node: SvgNode) => {
 		if (node.tag === 'text') found.push(node);
 		node.children?.forEach(visit);
 	};
-	visit((await convertMetafileToSvgTree(emf(width, text, dx)))!);
+	visit((await convertMetafileToSvgTree(emf(width, text, dx, face)))!);
 	return found;
 };
 
@@ -74,4 +74,29 @@ it('places the letters of an ordinary font one by one', async () => {
 	const runs = await texts(0);
 	expect(runs.map(({ text }) => text)).toEqual(['K', 'C', '1', '1']);
 	expect(runs.every(({ attrs }) => attrs.textLength === undefined)).toBe(true);
+});
+
+/** The horizontal stretch and the place of a letter drawn by itself. */
+const placed = ({ text, attrs }: SvgNode) => {
+	const [a, , , d, e] = /matrix\(([^)]+)\)/.exec(String(attrs.transform))![1].split(' ').map(Number);
+	return { text, scale: a / d, at: e / d };
+};
+
+it('draws every letter of a text that goes backwards or lies on top of itself', async () => {
+	const text = 'ABC DEF back';
+	const dx = [18, -30, 19, 8, -40, 16, 15, 8, 13, 13, 12, 12];
+	const letters = (await texts(12, text, dx)).map(placed);
+	expect(letters.map((letter) => letter.text).join('')).toBe('ABCDEFback');
+	expect(letters[5].at - letters[0].at).toBeCloseTo(18 - 30 + 19 + 8 - 40 + 16, 1);
+	expect((await texts(12, 'STACK', [0, 0, 0, 0, 0])).map((node) => node.text).join('')).toBe('STACK');
+	// Letters of about the usual width are drawn as they are.
+	const usual = await texts(18, 'ABC', [-20, -20, -20]);
+	expect(usual.map((node) => [node.text, node.attrs.transform])).toEqual([['A', undefined], ['B', undefined], ['C', undefined]]);
+});
+
+it('keeps the accents of letters with space between them', async () => {
+	const letters = (await texts(11, 'e\u0301a\u0308', [52, 0, 52, 0])).map(placed);
+	expect(letters.map((letter) => letter.text)).toEqual(['e\u0301', 'a\u0308']);
+	expect(letters[1].at - letters[0].at).toBeCloseTo(52, 1);
+	expect(letters[0].scale).toBeLessThan(0.7);
 });
