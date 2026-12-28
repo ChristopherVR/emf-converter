@@ -146,6 +146,8 @@ function verticalBaseline(textAlign: number): CanvasTextBaseline {
 const AVERAGE_LETTER = 0.45;
 /** How far fonts and the measure of a text are from that average, measured over the fonts of Windows and Office. */
 const LETTER_TOLERANCE = 1.3;
+/** Fonts made of bitmaps, which GDI does not condense. */
+const RASTER_FACE = /^(ms (sans )?serif|courier|system|terminal|fixedsys|small fonts|helv|tms rmn)$/i;
 
 /**
  * The words, or the single letters, of a run whose font has a width of its own, and how far to stretch each. The advances GDI
@@ -154,7 +156,10 @@ const LETTER_TOLERANCE = 1.3;
  * itself, as where they go backwards or lie on top of each other, so that a word has no width to fit it to. The spaces between
  * words count for neither: they are wider in justified text. Null when the letters have their natural width.
  */
-function stretchedPieces(ctx: CanvasContext, text: string, dx: number[], letterWidth: number, size: number) {
+export function stretchedPieces(ctx: CanvasContext, state: DrawState, text: string, dx: number[], letterWidth: number, size: number) {
+	if (RASTER_FACE.test(state.fontFamily)) {
+		return null;
+	}
 	const offsets = [...cumulativeGlyphOffsets(dx), totalGlyphAdvance(dx)];
 	const pieces = (pattern: RegExp, scale?: number) => [...text.matchAll(pattern)].map(({ 0: piece, index }) => {
 		const at = offsets[index];
@@ -198,7 +203,7 @@ function paintRun(
 
 	ctx.fillStyle = state.textColor;
 	const pieces = dxDevice && !dyDevice && letterWidth
-		? stretchedPieces(ctx, text, dxDevice, letterWidth, fontSizePx(state, fontScale))
+		? stretchedPieces(ctx, state, text, dxDevice, letterWidth, fontSizePx(state, fontScale))
 		: null;
 	if (pieces) {
 		ctx.save();

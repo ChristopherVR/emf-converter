@@ -100,3 +100,11 @@ it('keeps the accents of letters with space between them', async () => {
 	expect(letters[1].at - letters[0].at).toBeCloseTo(52, 1);
 	expect(letters[0].scale).toBeLessThan(0.7);
 });
+
+it.each(['MS Sans Serif', 'Small Fonts', 'courier'])('leaves %s alone, a font of bitmaps, which GDI does not condense', async (face) => {
+	for (const extra of [0, 30]) {
+		const runs = await texts(12, 'KC11', [19, 21, 16, 16].map((dx) => dx + extra), face);
+		expect(runs.map(({ text }) => text)).toEqual(['K', 'C', '1', '1']);
+		expect(runs.every(({ attrs }) => attrs.textLength === undefined && attrs.transform === undefined)).toBe(true);
+	}
+});
