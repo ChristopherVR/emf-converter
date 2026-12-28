@@ -29,6 +29,7 @@ import {
 	EMFPLUS_OBJECTTYPE_IMAGE,
 	EMFPLUS_OFFSETCLIP,
 	EMFPLUS_SETCLIPRECT,
+	EMFPLUS_SETTSCLIP,
 	EMFPLUS_SIGNATURE,
 	EMR_COMMENT,
 	EMR_EXCLUDECLIPRECT,
@@ -37,6 +38,7 @@ import {
 	EMR_OFFSETCLIPRGN,
 	EMR_SELECTCLIPPATH,
 	EMR_SETMETARGN,
+	META_CREATEREGION,
 	META_EXCLUDECLIPRECT,
 	META_INTERSECTCLIPRECT,
 	META_OFFSETCLIPRGN,
@@ -51,7 +53,8 @@ const FAST_POLL_MS = 5;
 const MAX_DRAWS_PER_POLL = 256;
 
 const EMF_CLIPS = new Set([EMR_OFFSETCLIPRGN, EMR_SETMETARGN, EMR_EXCLUDECLIPRECT, EMR_INTERSECTCLIPRECT, EMR_SELECTCLIPPATH, EMR_EXTSELECTCLIPRGN]);
-const WMF_CLIPS = new Set([META_OFFSETCLIPRGN, META_EXCLUDECLIPRECT, META_INTERSECTCLIPRECT, META_SELECTCLIPREGION]);
+// Selecting a region into the device context clips to it, so a region is taken for a clip.
+const WMF_CLIPS = new Set([META_OFFSETCLIPRGN, META_EXCLUDECLIPRECT, META_INTERSECTCLIPRECT, META_SELECTCLIPREGION, META_CREATEREGION]);
 
 /** Whether the EMF in `view` has a record that sets or moves a clip, or an EMF+ picture that is itself a metafile (which is clipped to its frame). */
 export function hasClipRecords(view: DataView): boolean {
@@ -77,7 +80,7 @@ function hasPlusClips(view: DataView, start: number, end: number): boolean {
 	for (let off = start + 4; off + 12 <= end; ) {
 		const type = view.getUint16(off, true);
 		const flags = view.getUint16(off + 2, true);
-		if (type >= EMFPLUS_SETCLIPRECT && type <= EMFPLUS_OFFSETCLIP) {
+		if ((type >= EMFPLUS_SETCLIPRECT && type <= EMFPLUS_OFFSETCLIP) || type === EMFPLUS_SETTSCLIP) {
 			return true;
 		}
 		if (type === EMFPLUS_OBJECT && ((flags >> 8) & 0x7f) === EMFPLUS_OBJECTTYPE_IMAGE) {

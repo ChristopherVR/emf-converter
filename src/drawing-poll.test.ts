@@ -12,7 +12,7 @@ describe('the records that keep a drawing from being read back', () => {
 	});
 
 	it('include the EMF+ clip records, also after others in one comment', () => {
-		for (const type of [0x4032, 0x4033, 0x4034, 0x4035]) {
+		for (const type of [0x4032, 0x4033, 0x4034, 0x4035, 0x403a]) {
 			expect(clips(plus(plusHeader, plusRecord(type, 0, [0, 0, 0, 0])))).toBe(true);
 		}
 	});
@@ -25,13 +25,13 @@ describe('the records that keep a drawing from being read back', () => {
 		expect(clips(rectangle(0, 0, 9, 9), record(70, 8, 1, 2), plus(plusHeader, plusRecord(0x4031, 0, [])))).toBe(false);
 	});
 
-	it('include the WMF clip records', () => {
+	it('include the WMF clip records, and regions, which clip when selected', () => {
 		const wmf = (...types: number[]): DataView => {
 			const words = new Uint16Array(9 + types.length * 5);
 			types.forEach((type, i) => words.set([5, 0, type, 1, 1], 9 + i * 5));
 			return new DataView(words.buffer);
 		};
-		for (const type of [0x0220, 0x0415, 0x0416, 0x012c]) {
+		for (const type of [0x0220, 0x0415, 0x0416, 0x012c, 0x06ff]) {
 			expect(hasWmfClipRecords(wmf(0x041b, type), 18)).toBe(true);
 		}
 		expect(hasWmfClipRecords(wmf(0x041b, 0x0418), 18)).toBe(false);
