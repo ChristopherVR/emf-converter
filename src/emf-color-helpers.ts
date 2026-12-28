@@ -81,3 +81,15 @@ export function invertCssColor(color: string): string {
 	}
 	return color;
 }
+
+/** Packed-ARGB linear interpolation (`t` clamped to 0..1). */
+export function lerpArgb(a: number, b: number, t: number): number {
+	const tc = Math.min(1, Math.max(0, t));
+	let out = 0;
+	for (let shift = 24; shift >= 0; shift -= 8) {
+		const ca = (a >>> shift) & 0xff;
+		const cb = (b >>> shift) & 0xff;
+		out = out * 256 + Math.round(ca + (cb - ca) * tc);
+	}
+	return out >>> 0;
+}

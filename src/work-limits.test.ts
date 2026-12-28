@@ -8,9 +8,11 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { ensureNodeCanvasModule } from './emf-canvas-helpers';
 import { convertMetafile, convertMetafileToSvgTree } from './emf-converter';
+import { parseEmfPlusBrushObject } from './emf-plus-brush-parser';
 import { createContinuationAccumulator, feedEmfPlusObjectRecord } from './emf-plus-continuation';
 import { preDecodeEmfPlusImages } from './emf-plus-image-predecode';
 import { predecodeLimits, preDecodeEmfPlusTextures } from './emf-plus-texture-predecode';
+import type { EmfPlusPathGradientShape } from './emf-types';
 import { SIZE, VERSION, drawImage, emf, float, hatchBrush, pen, plus, plusHeader, plusImage, plusRecord, plusTexture, png, polygon16, record, rectangle, rop2, tangle, words } from './work-limits.fixture-helper';
 
 beforeAll(async () => {
@@ -54,6 +56,7 @@ const FILES: Record<string, () => ArrayBuffer> = {
 	'a path gradient of many colours': () => emf(plus(plusHeader, pathGradient(3000, 1e7), plusFillRect)),
 	'a path gradient of enlarged curves': () =>
 		emf(plus(plusHeader, plusRecord(0x402a, 0, [float(1e4), 0, 0, float(1e4), float(700), float(700)]), curvedGradient(3000, 10), plusFillRect)),
+	'a path gradient of large curves': () => emf(plus(plusHeader, curvedGradient(3000, 1e5), plusFillRect)),
 	'ellipses the canvas draws late': () => emf(...Array.from({ length: 50000 }, () => record(42, 0, 0, SIZE, SIZE))),
 };
 
@@ -81,6 +84,17 @@ describe('files that ask for too much work', () => {
 		const huge = await convertMetafile(emf(...hatchBrush, rectangle(0, 0, 1e6, 1e6)), { format: 'png', timeoutMs: 5000 });
 		const enough = await convertMetafile(emf(...hatchBrush, rectangle(0, 0, SIZE * 2, SIZE * 2)), { format: 'png' });
 		expect(Buffer.from(huge!.data).equals(Buffer.from(enough!.data))).toBe(true);
+	});
+});
+
+describe('the boundary of a path gradient', () => {
+	it('has a limited number of points, however large its curves are', () => {
+		const data = curvedGradient(1000, 1e5).slice(3);
+		const brush = parseEmfPlusBrushObject(new DataView(Int32Array.from(data).buffer), 0, data.length * 4);
+		const { boundary, boundaryArgb } = (brush as { gradient: { shape: EmfPlusPathGradientShape } }).gradient.shape;
+		expect(boundary.length).toBeGreaterThan(20_000);
+		expect(boundary.length).toBeLessThan(70_000);
+		expect(boundaryArgb).toHaveLength(boundary.length);
 	});
 });
 

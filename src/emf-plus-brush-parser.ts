@@ -14,7 +14,7 @@
  * signature in the version field.
  */
 
-import { argbToRgba, lerpArgbToRgba } from './emf-color-helpers';
+import { argbToRgba, lerpArgb, lerpArgbToRgba } from './emf-color-helpers';
 import {
 	EMFPLUS_BRUSHTYPE_SOLID,
 	EMFPLUS_BRUSHTYPE_HATCHFILL,
@@ -24,8 +24,8 @@ import {
 } from './emf-constants';
 import { emfLog, emfWarn } from './emf-logging';
 import { decodeEmfPlusBitmapPixelsToRgba } from './emf-plus-bitmap-decoder';
-import { gdiplusFix, flattenBezierGdiplus } from './emf-plus-bezier';
 import { parseEmfPlusPath } from './emf-plus-path';
+import { flattenFirstFigure } from './emf-plus-path-gradient-boundary';
 import type {
 	EmfPlusBrush,
 	EmfPlusDecodedTexture,
@@ -565,18 +565,6 @@ function parsePathGradient(view: DataView, b: number, end: number): EmfPlusBrush
 	};
 }
 
-/** Packed-ARGB linear interpolation (`t` clamped to 0..1). */
-function lerpArgb(a: number, b: number, t: number): number {
-	const tc = Math.min(1, Math.max(0, t));
-	let out = 0;
-	for (let shift = 24; shift >= 0; shift -= 8) {
-		const ca = (a >>> shift) & 0xff;
-		const cb = (b >>> shift) & 0xff;
-		out = out * 256 + Math.round(ca + (cb - ca) * tc);
-	}
-	return out >>> 0;
-}
-
 /** Chord-distance tolerance for the general-purpose recursive curve helper. */
 const BEZIER_FLATNESS = 0.25;
 
@@ -630,58 +618,6 @@ export function flattenCubic(
 	const tm = (t0 + t1) / 2;
 	flattenCubic(p0, p01, p012, pm, out, t0, tm, depth + 1);
 	flattenCubic(pm, p123, p23, p3, out, tm, t1, depth + 1);
-}
-
-/**
- * Flattens the first figure of a GDI+ path (Start/Line/Bezier point types)
- * into a polygon, carrying a surround colour per vertex: path point `k`
- * owns colour `colorAt(k)`, and flattened Bezier vertices interpolate
- * between their segment's end-point colours.
- */
-function flattenFirstFigure(
-	points: Array<{ x: number; y: number }>,
-	types: Uint8Array,
-	colorAt: (k: number) => number,
-): { points: Array<{ x: number; y: number }>; argb: number[] } {
-	const outPts: Array<{ x: number; y: number }> = [];
-	const outArgb: number[] = [];
-	for (let k = 0; k < points.length; k++) {
-		const kind = types[k] & 0x07;
-		if (k > 0 && kind === 0) {
-			break; // a second figure starts: the first is the boundary
-		}
-		if (kind === 3 && k > 0 && k + 2 < points.length) {
-			const curve = points.slice(k - 1, k + 3).flatMap((p) => [gdiplusFix(p.x), gdiplusFix(p.y)]);
-			// Flatten quantizes the curve's starting vertex as well as its controls.
-			outPts[outPts.length - 1] = { x: curve[0] / 16, y: curve[1] / 16 };
-			const c0 = colorAt(k - 1);
-			const c3 = colorAt(k + 2);
-			const flat: number[] = [];
-			const parameters: number[] = [];
-			flattenBezierGdiplus(curve, flat, undefined, parameters);
-			for (let i = 0; i < parameters.length; i++) {
-				outPts.push({ x: flat[i * 2] / 16, y: flat[i * 2 + 1] / 16 });
-				outArgb.push(lerpArgb(c0, c3, parameters[i]));
-			}
-			k += 2;
-			if (types[k] & 0x80) {
-				break;
-			}
-			continue;
-		}
-		outPts.push(points[k]);
-		outArgb.push(colorAt(k));
-		if (types[k] & 0x80) {
-			break;
-		}
-	}
-	// A closed figure may repeat its start point at the end; drop the duplicate.
-	const n = outPts.length;
-	if (n > 1 && outPts[0].x === outPts[n - 1].x && outPts[0].y === outPts[n - 1].y) {
-		outPts.pop();
-		outArgb.pop();
-	}
-	return { points: outPts, argb: outArgb };
 }
 
 // ---------------------------------------------------------------------------
