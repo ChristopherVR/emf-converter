@@ -142,8 +142,10 @@ function verticalBaseline(textAlign: number): CanvasTextBaseline {
 	return vAlign === 0x18 ? 'alphabetic' : vAlign === 0x08 ? 'bottom' : 'top';
 }
 
-/** The average letter of an ordinary font, in ems. A LOGFONT says how wide it shall be (`lfWidth`). */
+/** The average letter of an ordinary font, in ems, where there is no font to measure. A LOGFONT says how wide it shall be (`lfWidth`). */
 const AVERAGE_LETTER = 0.45;
+/** What stands for the average letter of a font on a canvas, which can measure it. A LOGFONT says how wide it shall be (`lfWidth`). */
+const LETTERS = 'abcdefghijklmnopqrstuvwxyz ';
 /** How far fonts and the measure of a text are from that average, measured over the fonts of Windows and Office. */
 const LETTER_TOLERANCE = 1.3;
 /** Fonts made of bitmaps, which GDI does not condense. */
@@ -166,7 +168,8 @@ export function stretchedPieces(ctx: CanvasContext, state: DrawState, text: stri
 		const width = offsets[index + piece.length] - at;
 		return { piece, at, width, scale: scale ?? width / ctx.measureText(piece.replace(/\p{M}/gu, '')).width, fitted: !scale };
 	});
-	const scale = letterWidth / (AVERAGE_LETTER * size);
+	const average = isSvgContext(ctx) ? AVERAGE_LETTER * size : ctx.measureText(LETTERS).width / LETTERS.length;
+	const scale = letterWidth / average;
 	const words = pieces(/\S+/g);
 	const fits = dx.every((advance) => advance >= 0) && words.every((word) => word.width > 0 && word.scale < Infinity);
 	const room = fits ? words.reduce((sum, { width }) => sum + width, 0) / words.reduce((sum, { width, scale }) => sum + width / scale, 0) : Infinity;
