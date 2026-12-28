@@ -275,14 +275,20 @@ function chunk(type: string, payload: Uint8Array): Uint8Array {
  * @param width  - Image width in pixels (> 0).
  * @param height - Image height in pixels (> 0).
  */
-export async function encodePng(data: ArrayLike<number>, width: number, height: number): Promise<Uint8Array> {
+export function encodePng(data: ArrayLike<number>, width: number, height: number): Promise<Uint8Array> {
+	// Not in the async part: a time limit that runs out in here has to throw at once. As a rejected
+	// promise it would be dropped by the caller, which throws the same error, and stay unhandled.
+	return assemblePng(filterScanlines(data, width, height), width, height);
+}
+
+async function assemblePng(scanlines: Uint8Array, width: number, height: number): Promise<Uint8Array> {
 	const ihdr = new Uint8Array(13);
 	const dv = new DataView(ihdr.buffer);
 	dv.setUint32(0, width);
 	dv.setUint32(4, height);
 	ihdr[8] = 8; // bit depth
 	ihdr[9] = 6; // colour type: RGBA
-	const idat = await zlibDeflate(filterScanlines(data, width, height));
+	const idat = await zlibDeflate(scanlines);
 	const parts = [
 		Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a),
 		chunk('IHDR', ihdr),

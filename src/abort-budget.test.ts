@@ -2,12 +2,13 @@
  * `signal` / `timeoutMs`: cancellation of a conversion, on a synthetic
  * metafile that is slow to replay (wide-pen zigzag polylines).
  */
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { Budget } from './abort-budget';
+import { Budget, runSync } from './abort-budget';
 import { convertMetafile, convertMetafileToImageData } from './emf-converter';
 import { convertMetafileToPdf } from './pdf-convert';
 import { ensureNodeCanvasModule } from './emf-canvas-helpers';
+import { encodePng } from './png-encoder';
 
 beforeAll(async () => {
 	await ensureNodeCanvasModule();
@@ -124,6 +125,27 @@ describe('signal / timeoutMs', () => {
 		expect((pdf.reason as DOMException).name).toBe('TimeoutError');
 		const webp = await rejection(convertMetafile(SLOW, { format: 'webp', timeoutMs: 100 }));
 		expect((webp.reason as DOMException).name).toBe('TimeoutError');
+	});
+
+	it('a limit that runs out while a PNG is encoded leaves no unhandled rejection', async () => {
+		const unhandled = vi.fn();
+		const others = process.listeners('unhandledRejection');
+		process.removeAllListeners('unhandledRejection');
+		process.on('unhandledRejection', unhandled);
+		try {
+			const budget = new Budget({ timeoutMs: 0 });
+			// The first look at the clock (before the encoder) still finds time left.
+			const check = vi.spyOn(budget, 'check').mockImplementationOnce(() => {});
+			await new Promise((resolve) => setTimeout(resolve, 5));
+			const encode = async () => runSync(budget, () => encodePng(new Uint8Array(64 * 64 * 4), 64, 64));
+			await expect(encode()).rejects.toThrow(expect.objectContaining({ name: 'TimeoutError' }));
+			expect(check).toHaveBeenCalledTimes(2);
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect(unhandled).not.toHaveBeenCalled();
+		} finally {
+			process.off('unhandledRejection', unhandled);
+			for (const listener of others) process.on('unhandledRejection', listener);
+		}
 	});
 
 	it('abort() from another task rejects with the given reason', async () => {
