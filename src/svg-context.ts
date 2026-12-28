@@ -1011,6 +1011,7 @@ export class SvgContext {
 		let c = g.coords;
 		let used: ReadonlyArray<{ offset: number; color: string }> = g.stops;
 		let spreadMethod: string | undefined;
+		let periods = 1;
 		if (g.tile) {
 			// A period that starts in another colour than it ends has a hard seam, which is placed
 			// per period below when the gradient runs along an axis.
@@ -1020,20 +1021,25 @@ export class SvgContext {
 				c = [x - dx * first, y - dy * first, x - dx * (first - 1), y - dy * (first - 1)];
 				used = stops;
 				spreadMethod = mirrored ? 'reflect' : 'repeat';
+				periods = Math.max(Math.abs(first), Math.abs(first + count));
 			}
 		}
+		// The ends keep three decimals of a pixel: `space` enlarges what is rounded off, and each period away from them adds it again.
+		const reach = periods * Math.max(Math.hypot(space[0], space[1]), Math.hypot(space[2], space[3]));
+		const unit = 10 ** Math.min(12, 3 + Math.max(0, Math.ceil(Math.log10(reach) - 1e-6)));
+		const end = (v: number): string => (Number.isFinite(v) ? String(Math.round(v * unit) / unit || 0) : '0');
 		const attrs: SvgNode['attrs'] =
 			g.type === 'linear'
-				? { id, gradientUnits: 'userSpaceOnUse', x1: fmt(c[0]), y1: fmt(c[1]), x2: fmt(c[2]), y2: fmt(c[3]) }
+				? { id, gradientUnits: 'userSpaceOnUse', x1: end(c[0]), y1: end(c[1]), x2: end(c[2]), y2: end(c[3]) }
 				: {
 						id,
 						gradientUnits: 'userSpaceOnUse',
-						fx: fmt(c[0]),
-						fy: fmt(c[1]),
-						fr: fmt(c[2]),
-						cx: fmt(c[3]),
-						cy: fmt(c[4]),
-						r: fmt(c[5]),
+						fx: end(c[0]),
+						fy: end(c[1]),
+						fr: end(c[2]),
+						cx: end(c[3]),
+						cy: end(c[4]),
+						r: end(c[5]),
 					};
 		if (!isIdentity(space)) {
 			attrs.gradientTransform = matrixAttr(space);

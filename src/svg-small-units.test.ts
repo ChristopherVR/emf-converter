@@ -44,6 +44,23 @@ describe('drawings recorded in very small or very large units', () => {
 		for (const p of flat) if (Math.abs(Math.hypot(p.x / 8e6 - 0.5, p.y / 8e6 - 0.5) - 0.5) > 0.001) throw new Error('off the circle');
 	});
 
+	it.each([-3, 700])('places every period of a repeating gradient exactly when the units are enlarged (first period %i)', async (first) => {
+		const [scale, period, start, count] = [1e4, 0.00123456, 0.0123456, 9];
+		const ctx = new SvgContext(100, 100);
+		ctx.setTransform(scale, 0, 0, scale, 0, 0);
+		const gradient = ctx.createLinearGradient(start, 0, start + count * period, 0);
+		const stops = [{ offset: 0, color: '#000000' }, { offset: 1, color: '#ffffff' }];
+		for (const { offset, color } of stops) gradient.addColorStop(offset, color);
+		gradient.tile = [stops, first, count, true];
+		ctx.fillStyle = gradient as unknown as CanvasGradient;
+		ctx.fillRect(0, 0, 0.01, 0.01);
+		const [, x1, x2] = /"x1":"?([^",]+)"?,.*"x2":"?([^",]+)/.exec(JSON.stringify(await ctx.toTree()))!.map(Number);
+		for (const k of [0, count]) {
+			const at = x1 + (x2 - x1) * (first + k);
+			expect(Math.abs(at - (start + k * period)) * scale).toBeLessThan(0.01);
+		}
+	});
+
 	it('keeps a tiny scale in an SVG matrix', async () => {
 		const ctx = new SvgContext(100, 100);
 		ctx.setTransform(0.0001234, 0, 0, 0.0001234, 5, 6);
