@@ -40,6 +40,17 @@ const curvedGradient = (n: number, size: number): number[] => {
 	const path = [VERSION, n * 3 + 1, 0, ...points, ...words(types)];
 	return plusRecord(0x4008, 0x100, [VERSION, 3, 1, 4, 0xffffffff, 0, 0, 1, 0xff112233, path.length * 4, ...path]);
 };
+/** One text of `count` letters in Arial with a width of its own, with space between them. */
+const spacedText = (count: number): Buffer[] => {
+	const font = record(82, 1, -40, 7, 0, 0, 400, ...Array<number>(75).fill(0));
+	font.write('Arial', 40, 'utf16le');
+	const text = Buffer.alloc(76 + count * 6);
+	record(84, 0, 0, SIZE, SIZE, 1, float(1), float(1), 10, 200, count, 76, 0, 0, 0, 0, 0, 76 + count * 2).copy(text);
+	text.writeUInt32LE(text.length, 4);
+	text.fill('A', 76, 76 + count * 2, 'utf16le');
+	text.fill(Buffer.from([40, 0, 0, 0]), 76 + count * 2);
+	return [font, record(37, 1), text];
+};
 const plusFillRect = plusRecord(0x400a, 0x4000, [0, 1, 0, SIZE | (SIZE << 16)]);
 
 const FILES: Record<string, () => ArrayBuffer> = {
@@ -57,6 +68,7 @@ const FILES: Record<string, () => ArrayBuffer> = {
 	'a path gradient of enlarged curves': () =>
 		emf(plus(plusHeader, plusRecord(0x402a, 0, [float(1e4), 0, 0, float(1e4), float(700), float(700)]), curvedGradient(3000, 10), plusFillRect)),
 	'a path gradient of large curves': () => emf(plus(plusHeader, curvedGradient(3000, 1e5), plusFillRect)),
+	'a text of 600,000 letters, each placed by itself': () => emf(...spacedText(600_000)),
 	'ellipses the canvas draws late': () => emf(...Array.from({ length: 50000 }, () => record(42, 0, 0, SIZE, SIZE))),
 };
 

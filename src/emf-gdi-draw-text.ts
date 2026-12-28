@@ -35,6 +35,7 @@ import {
 	applyTextJustification,
 } from './emf-gdi-text-layout';
 import type { CanvasContext, DrawState, EmfGdiReplayCtx } from './emf-types';
+import { checkBudgetAt } from './abort-budget';
 import { readFloat } from './read-float';
 import { isSvgContext } from './svg-capabilities';
 
@@ -161,7 +162,8 @@ export function stretchedPieces(ctx: CanvasContext, state: DrawState, text: stri
 		return null;
 	}
 	const offsets = [...cumulativeGlyphOffsets(dx), totalGlyphAdvance(dx)];
-	const pieces = (pattern: RegExp, scale?: number) => [...text.matchAll(pattern)].map(({ 0: piece, index }) => {
+	const pieces = (pattern: RegExp, scale?: number) => [...text.matchAll(pattern)].map(({ 0: piece, index }, i) => {
+		checkBudgetAt(i);
 		const at = offsets[index];
 		const width = offsets[index + piece.length] - at;
 		return { piece, at, width, scale: scale ?? width / ctx.measureText(piece.replace(/\p{M}/gu, '')).width, fitted: !scale };
@@ -217,7 +219,8 @@ function paintRun(
 	if (pieces) {
 		ctx.save();
 		ctx.textAlign = 'left';
-		for (const { piece, at, width, scale, fitted } of pieces) {
+		for (const [i, { piece, at, width, scale, fitted }] of pieces.entries()) {
+			checkBudgetAt(i);
 			if (fitted && isSvgContext(ctx)) {
 				ctx.fillText(piece, runStartX + at, y, undefined, width);
 			} else {
@@ -235,6 +238,7 @@ function paintRun(
 		const prevAlign = ctx.textAlign;
 		ctx.textAlign = 'left';
 		for (let i = 0; i < text.length && i < offsets.length; i++) {
+			checkBudgetAt(i);
 			ctx.fillText(text[i], runStartX + offsets[i], y + (yOffsets?.[i] ?? 0));
 		}
 		ctx.textAlign = prevAlign;
