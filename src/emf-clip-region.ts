@@ -41,7 +41,6 @@ import {
 	type ClipDomain,
 } from './emf-clip-scanline';
 import { checkBudget, checkBudgetAt } from './abort-budget';
-import { describeClip } from './drawing-poll';
 import type { CanvasContext } from './emf-types';
 
 export type { ClipDomain } from './emf-clip-scanline';
@@ -514,7 +513,6 @@ export function applyClipShapes(ctx: CanvasContext, shapes: ClipShape[]): void {
 		checkBudget();
 		ctx.beginPath();
 		replayClipCmds(ctx, s.cmds);
-		describeClip(ctx, s.cmds);
 		try {
 			ctx.clip(s.fillRule);
 		} catch {

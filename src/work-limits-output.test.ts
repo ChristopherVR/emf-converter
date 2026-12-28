@@ -36,6 +36,21 @@ async function pixels(file: ArrayBuffer): Promise<Uint8ClampedArray> {
 const clipPath = (points: Points): Buffer[] => [record(59), polygon16(points), record(60), record(67, 1)];
 const offsetClip = (x: number, y: number): Buffer => record(26, x, y);
 const polyline = (points: Points): Buffer => record(4, 0, 0, SIZE, SIZE, points.length, ...points.flat());
+const clipRect = (l: number, t: number, r: number, b: number): Buffer => record(30, l, t, r, b);
+/** SelectClipPath with RGN_DIFF. */
+const cutOut = (points: Points): Buffer[] => [record(59), polygon16(points), record(60), record(67, 4)];
+/** A 24-bit picture of `w` by `h` pixels, stretched by StretchDIBits. */
+function stretchDib(w: number, h: number, bgr: Buffer, x: number, y: number, dw: number, dh: number): Buffer {
+	const info = [40, w, h, 1 | (24 << 16), 0, 0, 0, 0, 0, 0];
+	const head = record(81, 0, 0, SIZE, SIZE, x, y, 0, 0, w, h, 80, 40, 120, bgr.length, 0, 0xcc0020, dw, dh, ...info);
+	head.writeUInt32LE(head.length + bgr.length, 4);
+	return Buffer.concat([head, bgr]);
+}
+/** Rectangles of changing colours with small pictures between them. */
+const pictures = (n: number): Buffer[] => Array.from({ length: n }, (_, i) => [
+	record(39, 1, 0, (i * 0x123457) & 0xffffff, 0), record(37, 1), rectangle(i * 7, i * 5, SIZE - i * 3, SIZE - i * 11), record(40, 1),
+	stretchDib(8, 8, Buffer.alloc(192, i * 37), (i * 9) % SIZE, (i * 53) % SIZE, 225, 175),
+]).flat();
 const nullPen = record(37, 0x80000008);
 
 describe('a time limit', () => {
@@ -52,7 +67,29 @@ describe('a time limit', () => {
 		const plain = await convert(file, options);
 		expect((await convert(file, { ...options, timeoutMs: 60_000 })).equals(plain)).toBe(true);
 		expect((await convert(file, { ...options, signal: new AbortController().signal })).equals(plain)).toBe(true);
-	});
+	}, 30_000);
+
+	it.each([
+		['one rectangle with fractional edges', { maxWidth: 440, maxHeight: 440 }, [clipRect(200, 250, 950, 1050)], 120],
+		['two nested clips of many whole pixels', {}, [...cutOut([[340, 390], [1200, 230], [530, 1370]]), offsetClip(-23, 58), ...cutOut([[1310, 200], [160, 480], [1100, 1330]])], 20],
+	])('does not change a pixel under %s', async (_, size, clips, n) => {
+		const file = emf(...clips, ...pictures(n));
+		const options = { format: 'png', ...size } as const;
+		const plain = await convert(file, options);
+		expect((await convert(file, { ...options, timeoutMs: 60_000 })).equals(plain)).toBe(true);
+	}, 30_000);
+
+	// A read moves the places where the canvas splits its recording, and with them what is drawn under a later clip.
+	it.each<[string, Buffer[], boolean]>([
+		['no clip', [], true],
+		['a clip at the end', [clipRect(100, 100, 900, 900)], false],
+		['an EMF+ clip at the end', [plus(plusHeader, plusRecord(0x4032, 0, [100, 100, 900, 900].map(float)))], false],
+	])('reads its canvas back only when nothing is clipped anywhere: %s', async (_, last, reads) => {
+		const context = Object.getPrototypeOf(canvas.createCanvas(1, 1).getContext('2d')) as CanvasRenderingContext2D;
+		const read = vi.spyOn(context, 'getImageData');
+		await convert(emf(...pictures(40), ...last), { format: 'png', timeoutMs: 60_000 });
+		expect(read.mock.calls.some((call) => call.join() === '0,0,1,1')).toBe(reads);
+	}, 30_000);
 
 	it('does not make SVG output read its pixels back', async () => {
 		const context = Object.getPrototypeOf(canvas.createCanvas(1, 1).getContext('2d')) as CanvasRenderingContext2D;
@@ -62,7 +99,41 @@ describe('a time limit', () => {
 		expect(read).not.toHaveBeenCalled();
 		expect((await convert(file, { format: 'svg', idPrefix: 'x', timeoutMs: 60_000 })).equals(plain)).toBe(true);
 		expect(read).not.toHaveBeenCalled();
-	});
+	}, 30_000);
+});
+
+describe('a HALFTONE stretch', () => {
+	it('of more than 64 megapixels shows the part of the picture that is on the canvas', async () => {
+		const [side, to, at] = [600, 8200, -3000];
+		const bgr = Buffer.alloc(side * side * 3);
+		for (let y = 0; y < side; y++) {
+			for (let x = 0; x < side; x++) {
+				// Bottom row first; red runs from left to right and green from top to bottom.
+				bgr[(y * side + x) * 3 + 1] = Math.floor(((side - 1 - y) * 255) / side);
+				bgr[(y * side + x) * 3 + 2] = Math.floor((x * 255) / side);
+			}
+		}
+		const px = await pixels(emf(record(21, 4), stretchDib(side, side, bgr, at, at, to, to)));
+		let off = 0;
+		for (let y = 0; y < SIZE; y += 50) {
+			for (let x = 0; x < SIZE; x += 50) {
+				const i = (y * SIZE + x) * 4;
+				off = Math.max(off, Math.abs(px[i] - ((x - at) * 255) / to), Math.abs(px[i + 1] - ((y - at) * 255) / to));
+			}
+		}
+		expect(off).toBeLessThan(4);
+	}, 60_000);
+
+	it('above 100 megapixels gives way to the nearest pixel, with a warning', async () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const file = (mode: number): ArrayBuffer => {
+			const stretch = stretchDib(4, 4, Buffer.from(Array.from({ length: 48 }, (_, i) => i * 5)), -3000, -3000, 11000, 11000);
+			return emf(record(21, mode), stretch, stretch);
+		};
+		const smooth = await convert(file(4), { format: 'png' });
+		expect(warn.mock.calls.filter(([text]) => String(text).includes('nearest pixels'))).toHaveLength(1);
+		expect(smooth.equals(await convert(file(3), { format: 'png' }))).toBe(true);
+	}, 30_000);
 });
 
 describe('a shape of very many spans', () => {

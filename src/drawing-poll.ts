@@ -8,10 +8,14 @@
  * is done, and timed, in small parts. Only a conversion with a `timeoutMs`
  * or `signal` pays for it.
  *
- * A read must not change the picture. After one, the backend applies the
- * active clip again, and an antialiased clip that is not a single rectangle
- * can then get other edge pixels. So nothing is read while such a clip is
- * active ({@link watchClips}).
+ * A read must not change the picture, but under a clip it can. The backend
+ * splits its recording there and applies the clip again: fractional edges
+ * get other pixels, and nested clips can even let shapes out. It also splits
+ * a recording by itself after every 32 MB, and a read moves those places, so
+ * a read with no clip active can still change what is drawn under a clip
+ * later. So a drawing that sets a clip anywhere is not read at all
+ * ({@link hasClipRecords}), and no drawing is read while replay clips to a
+ * shape for its own use.
  *
  * SVG output is not polled: its shadow canvas is rasterised only if something
  * reads it back, and most drawings never do.
@@ -20,7 +24,24 @@
  */
 
 import { checkBudget, hasBudget } from './abort-budget';
-import type { ClipPathCmd } from './emf-clip-region';
+import {
+	EMFPLUS_OBJECT,
+	EMFPLUS_OBJECTTYPE_IMAGE,
+	EMFPLUS_OFFSETCLIP,
+	EMFPLUS_SETCLIPRECT,
+	EMFPLUS_SIGNATURE,
+	EMR_COMMENT,
+	EMR_EXCLUDECLIPRECT,
+	EMR_EXTSELECTCLIPRGN,
+	EMR_INTERSECTCLIPRECT,
+	EMR_OFFSETCLIPRGN,
+	EMR_SELECTCLIPPATH,
+	EMR_SETMETARGN,
+	META_EXCLUDECLIPRECT,
+	META_INTERSECTCLIPRECT,
+	META_OFFSETCLIPRGN,
+	META_SELECTCLIPREGION,
+} from './emf-constants';
 import type { CanvasContext } from './emf-types';
 
 /** A read that takes this long (ms) halves the number of draws until the next. */
@@ -29,74 +50,102 @@ const SLOW_POLL_MS = 40;
 const FAST_POLL_MS = 5;
 const MAX_DRAWS_PER_POLL = 256;
 
-/** Kinds of active clips, as bits: axis-parallel rectangles, several whole-pixel rectangles, anything else. */
-const CLIP_RECT = 1;
-const CLIP_PIXELS = 2;
-const CLIP_OTHER = 4;
+const EMF_CLIPS = new Set([EMR_OFFSETCLIPRGN, EMR_SETMETARGN, EMR_EXCLUDECLIPRECT, EMR_INTERSECTCLIPRECT, EMR_SELECTCLIPPATH, EMR_EXTSELECTCLIPRGN]);
+const WMF_CLIPS = new Set([META_OFFSETCLIPRGN, META_EXCLUDECLIPRECT, META_INTERSECTCLIPRECT, META_SELECTCLIPREGION]);
+
+/** Whether the EMF in `view` has a record that sets or moves a clip, or an EMF+ picture that is itself a metafile (which is clipped to its frame). */
+export function hasClipRecords(view: DataView): boolean {
+	for (let off = 0; off + 8 <= view.byteLength; ) {
+		const type = view.getUint32(off, true);
+		const size = view.getUint32(off + 4, true);
+		if (size < 8) {
+			return false;
+		}
+		const end = Math.min(view.byteLength, off + size);
+		if (EMF_CLIPS.has(type) || (type === EMR_COMMENT && hasPlusClips(view, off + 12, end))) {
+			return true;
+		}
+		off += size;
+	}
+	return false;
+}
+
+function hasPlusClips(view: DataView, start: number, end: number): boolean {
+	if (start + 4 > end || view.getUint32(start, true) !== EMFPLUS_SIGNATURE) {
+		return false;
+	}
+	for (let off = start + 4; off + 12 <= end; ) {
+		const type = view.getUint16(off, true);
+		const flags = view.getUint16(off + 2, true);
+		if (type >= EMFPLUS_SETCLIPRECT && type <= EMFPLUS_OFFSETCLIP) {
+			return true;
+		}
+		if (type === EMFPLUS_OBJECT && ((flags >> 8) & 0x7f) === EMFPLUS_OBJECTTYPE_IMAGE) {
+			// Version, then the image's type; the first part of a split object starts with its total size.
+			const kind = off + 16 + (flags & 0x8000 ? 4 : 0);
+			if (kind + 4 <= end && view.getUint32(kind, true) === 2) {
+				return true;
+			}
+		}
+		off += Math.max(12, view.getUint32(off + 4, true));
+	}
+	return false;
+}
+
+/** The same for the records of a WMF from `start` on. */
+export function hasWmfClipRecords(view: DataView, start: number): boolean {
+	for (let off = start; off + 6 <= view.byteLength; ) {
+		const size = view.getUint32(off, true) * 2;
+		if (size < 6) {
+			return false;
+		}
+		if (WMF_CLIPS.has(view.getUint16(off + 4, true))) {
+			return true;
+		}
+		off += size;
+	}
+	return false;
+}
 
 interface Watched {
 	every: number;
 	draws: number;
-	/** The kinds of clips active now, and at each `save()`. */
-	clips: number;
-	saved: number[];
-	/** What the next `clip()` call clips to, see {@link describeClip}. */
-	next: readonly ClipPathCmd[] | null;
+	/** Whether a clip is active now, and at each `save()`. */
+	clipped: boolean;
+	saved: boolean[];
 }
 
 const watched = new WeakMap<object, Watched>();
-
-/** Tells {@link watchClips} the path of the `clip()` call that follows; any other clip counts as an arbitrary shape. */
-export function describeClip(ctx: CanvasContext, cmds: readonly ClipPathCmd[]): void {
-	const w = watched.get(ctx);
-	if (w) {
-		w.next = cmds;
-	}
-}
 
 /**
  * Makes `ctx`, a new raster canvas on which nothing is saved or clipped, one
  * that {@link pollDrawing} reads, and follows its clips from here on.
  */
-export function watchClips(ctx: CanvasContext): void {
-	if (typeof ctx.getImageData !== 'function' || typeof ctx.getTransform !== 'function') {
+export function watchDrawing(ctx: CanvasContext): void {
+	if (typeof ctx.getImageData !== 'function') {
 		return;
 	}
-	const w: Watched = { every: 16, draws: 0, clips: 0, saved: [], next: null };
+	const w: Watched = { every: 16, draws: 0, clipped: false, saved: [] };
 	const { save, restore, clip } = ctx;
 	ctx.save = () => {
-		w.saved.push(w.clips);
+		w.saved.push(w.clipped);
 		save.call(ctx);
 	};
 	ctx.restore = () => {
-		w.clips = w.saved.pop() ?? w.clips;
+		w.clipped = w.saved.pop() ?? w.clipped;
 		restore.call(ctx);
 	};
 	ctx.clip = ((...args: [CanvasFillRule?]) => {
-		w.clips |= clipKind(ctx, w.next);
-		w.next = null;
+		w.clipped = true;
 		(clip as (...a: [CanvasFillRule?]) => void).apply(ctx, args);
 	}) as typeof clip;
 	watched.set(ctx, w);
 }
 
-function clipKind(ctx: CanvasContext, cmds: readonly ClipPathCmd[] | null): number {
-	const m = ctx.getTransform();
-	if (!cmds || m.b !== 0 || m.c !== 0) {
-		return CLIP_OTHER;
-	}
-	if (cmds.length === 1 && cmds[0].op === 'rect') {
-		return CLIP_RECT;
-	}
-	const whole = m.a === 1 && m.d === 1 && Number.isInteger(m.e) && Number.isInteger(m.f);
-	const pixels = whole && cmds.every((c) => c.op === 'rect' && Number.isInteger(c.x) && Number.isInteger(c.y) && Number.isInteger(c.w) && Number.isInteger(c.h));
-	return pixels ? CLIP_PIXELS : CLIP_OTHER;
-}
-
 /** Call after a record (or one of many draws of a record) on `ctx`; throws once the budget is spent. */
 export function pollDrawing(ctx: CanvasContext): void {
 	const w = hasBudget() ? watched.get(ctx) : undefined;
-	if (!w || ++w.draws < w.every || w.clips > CLIP_PIXELS) {
+	if (!w || ++w.draws < w.every || w.clipped) {
 		return;
 	}
 	w.draws = 0;
