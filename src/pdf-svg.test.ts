@@ -170,13 +170,34 @@ describe('svgTreeToPdf structure', () => {
 		const [x1, , x2] = /\/Coords \[([^\]]+)\]/.exec(text)![1].split(' ').map(Number);
 		// Whole periods of 20 from x = 10 that cover 0 to 100.
 		expect([x1, x2]).toEqual([-10, 110]);
-		const ramps = [...text.matchAll(/\/C0 \[([^\]]+)\] \/C1 \[([^\]]+)\]/g)].filter((m) => m[1] !== m[2]);
+		const ramps = /\/Functions \[([^\]]+)\]/.exec(text)![1].split(' 0 R').slice(0, -1)
+			.map((ref) => new RegExp(`(?:^|\\n)${ref.trim()} 0 obj\\s*<<[^>]*/C0 \\[([^\\]]+)\\] /C1 \\[([^\\]]+)\\]`).exec(text)!)
+			.filter((m) => m[1] !== m[2]);
 		// Six periods; repeated ones jump back in between.
 		expect(ramps).toHaveLength(spreadMethod === 'reflect' ? 6 : 11);
 		const [red, blue] = ['1 0 0', '0 0 1'];
 		// The period from -10 to 10 is the first before the gradient's own.
 		expect(ramps[0].slice(1)).toEqual(spreadMethod === 'reflect' ? [blue, red] : [red, blue]);
 		expect(ramps[spreadMethod === 'reflect' ? 1 : 2].slice(1)).toEqual([red, blue]);
+	});
+
+	it('limits what the repeating gradients of a document are written out into', async () => {
+		const [periods, stops, shapes] = [1500, 100, 6];
+		const grey = (i: number) => `#${(i * 2).toString(16).padStart(2, '0').repeat(3)}`;
+		const tree = svg([
+			{ tag: 'defs', attrs: {}, children: Array.from({ length: shapes }, (_, g) => (
+				{ tag: 'linearGradient', attrs: { id: `g${g}`, gradientUnits: 'userSpaceOnUse', x1: 0, y1: 0, x2: 100 / periods, y2: 0, spreadMethod: 'repeat' }, children:
+					Array.from({ length: stops }, (_, i) => ({ tag: 'stop', attrs: { offset: i / (stops - 1), 'stop-color': grey(i) } })) }
+			)) },
+			...Array.from({ length: shapes }, (_, g) => ({ tag: 'path', attrs: { d: 'M0 0l100 0 0 20-100 0z', fill: `url(#g${g})` } })),
+		]);
+		const pdf = (await svgTreeToPdf(tree, { compress: false }))!;
+		// 152 MB and 900,000 objects without a limit.
+		expect(pdf.length).toBeLessThan(6e6);
+		const text = Buffer.from(pdf).toString('latin1');
+		expect(text.split(' 0 obj').length).toBeLessThan(300);
+		// The second gradient would pass the limit: it and the rest are painted once.
+		expect([...text.matchAll(/\/Functions \[([^\]]+)\]/g)].map((m) => m[1].split(' 0 R').length > 1000)).toEqual([true, false, false, false, false, false]);
 	});
 
 	it('embeds JPEG verbatim and PNG as RGB with an SMask', async () => {

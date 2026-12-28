@@ -544,6 +544,8 @@ interface Stop {
 
 /** Most periods a repeating gradient is written out into. */
 const MAX_GRADIENT_PERIODS = 2048;
+/** Most stops the repeating gradients of one document are written out into, 20 to 25 bytes each. */
+const MAX_REPEATED_STOPS = 1 << 18;
 
 class PdfBuilder {
 	readonly writer = new PdfWriter();
@@ -716,6 +718,9 @@ class PdfBuilder {
 		return stops;
 	}
 
+	private readonly unrolledGradients = new Map<string, { node: SvgNode; stops: Stop[] }>();
+	private repeatedStops = 0;
+
 	/**
 	 * A linear gradient that repeats (`spreadMethod`), written out over the area `bounds`: a PDF shading can only
 	 * extend its end colours. `matrix` maps the gradient's space to that of `bounds`.
@@ -739,10 +744,16 @@ class PdfBuilder {
 		);
 		const first = Math.floor(Math.min(...at));
 		const count = Math.max(1, Math.ceil(Math.max(...at)) - first);
-		if (!(count <= MAX_GRADIENT_PERIODS)) {
+		const key = `${id}:${first}:${first + count}`;
+		const done = this.unrolledGradients.get(key);
+		if (done) {
+			return done;
+		}
+		if (!(count <= MAX_GRADIENT_PERIODS) || this.repeatedStops + count * stops.length > MAX_REPEATED_STOPS) {
 			this.warnOnce('repeating gradient painted once: too many periods');
 			return { node, stops };
 		}
+		this.repeatedStops += count * stops.length;
 		const all: Stop[] = [];
 		for (let k = 0; k < count; k++) {
 			const mirrored = spreadMethod === 'reflect' && (first + k) % 2 !== 0;
@@ -751,8 +762,10 @@ class PdfBuilder {
 			}
 		}
 		const end = first + count;
-		const attrs = { ...node.attrs, id: `${id}:${first}:${end}`, x1: x + dx * first, y1: y + dy * first, x2: x + dx * end, y2: y + dy * end };
-		return { node: { ...node, attrs }, stops: all };
+		const attrs = { ...node.attrs, id: key, x1: x + dx * first, y1: y + dy * first, x2: x + dx * end, y2: y + dy * end };
+		const result = { node: { ...node, attrs }, stops: all };
+		this.unrolledGradients.set(key, result);
+		return result;
 	}
 
 	/** A stitched exponential function over `[0 1]` for the stops, with `channels` extracting each stop's value(s). */
@@ -764,10 +777,11 @@ class PdfBuilder {
 		if (pts[pts.length - 1].offset < 1) {
 			pts.push({ ...pts[pts.length - 1], offset: 1 });
 		}
-		const seg = (a: Stop, b: Stop): number =>
-			this.writer.add(
-				`<< /FunctionType 2 /Domain [0 1] /C0 [${channels(a).map(num).join(' ')}] /C1 [${channels(b).map(num).join(' ')}] /N 1 >>`,
-			);
+		// The periods of a repeating gradient share their functions.
+		const seg = (a: Stop, b: Stop): number => {
+			const fn = `<< /FunctionType 2 /Domain [0 1] /C0 [${channels(a).map(num).join(' ')}] /C1 [${channels(b).map(num).join(' ')}] /N 1 >>`;
+			return this.cached(fn, () => this.writer.add(fn));
+		};
 		if (pts.length === 2) {
 			return seg(pts[0], pts[1]);
 		}
