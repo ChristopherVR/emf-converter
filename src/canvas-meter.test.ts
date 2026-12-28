@@ -26,7 +26,7 @@ const plusTangle = (points: Points): number[] =>
 const fillAll = plusRecord(0x400a, 0x8000, [0xff336699, 1, 0, 0, float(SIZE), float(SIZE)]);
 
 const FILES: Record<string, () => ArrayBuffer> = {
-	'10,000 inversions of the picture under a clip': () => emf(record(30, 10, 10, 1400, 1400), ...Array.from({ length: 10_000 }, () => invert)),
+	'40,000 inversions of the picture under a clip': () => emf(record(30, 10, 10, 1400, 1400), ...Array.from({ length: 40_000 }, () => invert)),
 	'a clip of tens of thousands of rectangles, combined with a triangle': () =>
 		emf(...clipPath(tangle(70, SIZE), 1), ...clipPath(tangle(70, SIZE).reverse().slice(9), 3), record(26, 3, 5), ...clipPath([[10, 10], [1400, 30], [700, 1490]], 1), rectangle(0, 0, SIZE, SIZE)),
 	'a hundred clip paths with a fill under each': () =>
