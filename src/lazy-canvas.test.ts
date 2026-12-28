@@ -77,6 +77,24 @@ describe('a canvas that waits for the first read', () => {
 		expect(fill).toHaveBeenCalledOnce();
 	});
 
+	it('keeps a million calls in little memory, and makes them when there are more', () => {
+		let made = 0;
+		const real = context();
+		real.lineTo = () => void made++;
+		const ctx = lazy(real);
+		const used = (): number => process.memoryUsage().heapUsed + process.memoryUsage().arrayBuffers;
+		const before = used();
+		for (let i = 0; i < 1_900_000; i++) {
+			ctx.lineTo(i / 7, i / 3);
+		}
+		expect(made).toBe(0);
+		expect(used() - before).toBeLessThan(80e6);
+		for (let i = 0; i < 200_000; i++) {
+			ctx.lineTo(i / 7, i / 3);
+		}
+		expect(made).toBeGreaterThan(1_900_000);
+	}, 30_000);
+
 	it('refuses a font where it is set', () => {
 		const set = (ctx: CanvasContext) => () => {
 			ctx.font = 'no font at all';
