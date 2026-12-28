@@ -4,6 +4,37 @@ All notable changes to this project are documented here.
 This file is generated from [Conventional Commits](https://www.conventionalcommits.org)
 by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [5.1.3](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.1.3) - 2026-12-28
+
+### Bug Fixes
+
+- Draw the raster copy of an SVG only when something reads it ([8ec9c30](https://github.com/ChristopherVR/emf-converter/commit/8ec9c30471c7b661fd70d679370662e23e954c16))
+- Stop before a canvas call that cannot end within timeoutMs ([e4899fe](https://github.com/ChristopherVR/emf-converter/commit/e4899fe1b693be83c40001cf997296f07bfd4293))
+- Let timeoutMs and signal stop the writing of a PDF ([dfa25b1](https://github.com/ChristopherVR/emf-converter/commit/dfa25b145635d1f9c485754e68011a71e53a3b66))
+- Do not let clips that nothing is drawn under pile up in a browser ([f343ebd](https://github.com/ChristopherVR/emf-converter/commit/f343ebdb8112c9c9c1166423f0f92698216eb19c))
+- Let dense charts through the estimate of what a clip costs ([96006b4](https://github.com/ChristopherVR/emf-converter/commit/96006b449d847a5ade28f1545367295810e4420b))
+- Take transparent fills for nothing in the canvas estimate ([020b189](https://github.com/ChristopherVR/emf-converter/commit/020b189549e6c6e8242dc68c9ed0b8e9af351ac2))
+
+### Performance
+
+- Let go of buffers as large as the canvas sooner ([e2ac102](https://github.com/ChristopherVR/emf-converter/commit/e2ac102aa71c6446616d71766b8d6d2438284709))
+- Copy pixels for the PNG compressor unless there are many ([6cd0797](https://github.com/ChristopherVR/emf-converter/commit/6cd07971b80a3eb90fc181e4f98cff5d691f781f))
+- Keep the calls behind an SVG in typed arrays ([fd22b93](https://github.com/ChristopherVR/emf-converter/commit/fd22b93933c992ab65a5812b57cef65a93bcf75f))
+- Note and measure points without lists of arguments ([f955019](https://github.com/ChristopherVR/emf-converter/commit/f9550199b9f37e105c3642e547cac03d6b41edc5))
+
+### Documentation
+
+- Update what a hostile file can still do ([203074c](https://github.com/ChristopherVR/emf-converter/commit/203074c4604648d20bb187cbf679a969144110c0))
+- Say what still gets past the time limit ([8aecd99](https://github.com/ChristopherVR/emf-converter/commit/8aecd9924566c86ab4cd9befb08056cd5de52e27))
+- Say that timeoutMs covers the writing of a PDF ([674661f](https://github.com/ChristopherVR/emf-converter/commit/674661f42e53c104e0a110b57380fca3f7e43a4b))
+
+### Testing
+
+- Draw enough under a clip to be slow on a fast computer ([e1f6299](https://github.com/ChristopherVR/emf-converter/commit/e1f6299affd4107eb66959b191da19091a8729a1))
+- Allow the lite build 6 KB for the limits under a clip ([a5880fe](https://github.com/ChristopherVR/emf-converter/commit/a5880fe4300bde523c548c2dc61907bd5632d9ec))
+- Cover the clips a browser conversion leaves out ([42c1f10](https://github.com/ChristopherVR/emf-converter/commit/42c1f10383f284cf4d62200e238b52593bd7872a))
+- Measure the canvas on a computer of a fixed speed ([9a981bf](https://github.com/ChristopherVR/emf-converter/commit/9a981bf7fe2df5625f3efea659c1e2e254ea16c2))
+
 ## [5.1.2](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.1.2) - 2026-12-28
 
 ### Bug Fixes
