@@ -4,6 +4,42 @@ All notable changes to this project are documented here.
 This file is generated from [Conventional Commits](https://www.conventionalcommits.org)
 by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [5.1.2](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.1.2) - 2026-12-28
+
+### Bug Fixes
+
+- Limit the work and memory of many hostile metafiles ([4671ea7](https://github.com/ChristopherVR/emf-converter/commit/4671ea7188a71f09180c46da9c0fa15287b0bb21))
+- Keep small matrix coefficients and flatten gradient boundaries at their painted size ([d13cdb2](https://github.com/ChristopherVR/emf-converter/commit/d13cdb268b75bf7efdda53121d8abf72147c45a7))
+- Stretch the letters of a font with a width of its own ([d592051](https://github.com/ChristopherVR/emf-converter/commit/d592051f25cdc5abc5d47f5e2b22dc1aebec6135))
+- Write a repeating gradient once in SVG ([8db6a86](https://github.com/ChristopherVR/emf-converter/commit/8db6a864385981660c8f8811302c4d8e4c19aab8))
+- Limit the points of a curved gradient boundary that is enlarged ([b7b411c](https://github.com/ChristopherVR/emf-converter/commit/b7b411c0a365042025173c5afc0dd3403d967ff6))
+- Limit the points of a path gradient with many large curves ([8758a5d](https://github.com/ChristopherVR/emf-converter/commit/8758a5db0b9630001ec2b3e15f2648d3b949430b))
+- Keep repeating SVG gradients in place when their units are enlarged ([4747df9](https://github.com/ChristopherVR/emf-converter/commit/4747df9cea5e3363007008b54ceb3eb72104cad7))
+- Keep repeating gradients in a PDF small ([5ae0eac](https://github.com/ChristopherVR/emf-converter/commit/5ae0eacfd2427256168eea530227f61360d3fdbe))
+- Keep letters that go backwards in condensed text ([c674397](https://github.com/ChristopherVR/emf-converter/commit/c6743971dd235b8eff9e0476a173f9d14179209a))
+- Do not condense the letters of bitmap fonts ([7ce68ba](https://github.com/ChristopherVR/emf-converter/commit/7ce68baac2c614efd7966761ba0e65c8ec808a6b))
+- Do not squeeze narrow fonts in images drawn on a canvas ([6f3084b](https://github.com/ChristopherVR/emf-converter/commit/6f3084b1a4a13a9fdeea556dd1b48bb95f46410a))
+- Leave fonts at their natural width alone in SVG text ([e6f63f8](https://github.com/ChristopherVR/emf-converter/commit/e6f63f8a07e9efec60b1d209573ddc4f79c49e63))
+- Stop inside a long text when the time is up ([6d56454](https://github.com/ChristopherVR/emf-converter/commit/6d56454d20745e5777d29c52600b07d111c45c2b))
+- Keep PNG pixels the same with and without a time limit ([30985fd](https://github.com/ChristopherVR/emf-converter/commit/30985fd6382273c4081f428cb7cfea7369cc1e7c))
+- Draw the right part of pictures smoothed to over 64 megapixels ([d9bfed7](https://github.com/ChristopherVR/emf-converter/commit/d9bfed701ffaec4b3ad5abd6810a5be74658ac46))
+- Leave no unhandled rejection when time runs out in the PNG encoder ([9740640](https://github.com/ChristopherVR/emf-converter/commit/9740640800002b473ee28836086f5ac96e1032eb))
+- Take WMF regions and SetTSClip for clips when timing a drawing ([8cb995f](https://github.com/ChristopherVR/emf-converter/commit/8cb995fd0b324c113fd88e545e5ec80b4b65684b))
+
+### Other
+
+- Merge the last corrections of the work limits ([1b49d49](https://github.com/ChristopherVR/emf-converter/commit/1b49d49434c752b388c69dcf145316ce0eddb8b8))
+
+### Documentation
+
+- Describe the work and memory limits and what still overruns them ([9493e04](https://github.com/ChristopherVR/emf-converter/commit/9493e049833b529d3528006d2d479481cee9f311))
+- Say what remains in narrow text and gradient boundaries ([c95191c](https://github.com/ChristopherVR/emf-converter/commit/c95191c40a6a3f4a89b887c9007b0fb3c1720238))
+
+### Testing
+
+- Give the lite build 2 KB more ([88c8771](https://github.com/ChristopherVR/emf-converter/commit/88c877191e2a09885b815a76da0f8eb431069b78))
+- Give the lite build 2 KB more for the joined fixes ([4ffded5](https://github.com/ChristopherVR/emf-converter/commit/4ffded595bb399018852b782c59861a90a441d1c))
+
 ## [5.1.1](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.1.1) - 2026-12-26
 
 ### Bug Fixes
