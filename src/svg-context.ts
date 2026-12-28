@@ -105,8 +105,13 @@ export function fmt(n: number): string {
 	return Object.is(r, -0) ? '0' : String(r);
 }
 
+/** A matrix coefficient multiplies coordinates of any size, so it keeps six significant digits instead of three decimals. */
+function coefficient(n: number): string {
+	return Number.isFinite(n) ? String(Number(n.toPrecision(6))) : '0';
+}
+
 function matrixAttr(m: Matrix): string {
-	return `matrix(${m.map(fmt).join(' ')})`;
+	return `matrix(${[...m.slice(0, 4).map(coefficient), ...m.slice(4).map(fmt)].join(' ')})`;
 }
 
 // ---------------------------------------------------------------------------
@@ -259,10 +264,68 @@ export class SvgImageSource {
 
 let paintUid = 0;
 
+/**
+ * The indices of the stops a renderer needs: a stop whose colour lies on the straight line between
+ * the stops kept around it (both rounded to 8 bits per channel) changes nothing. GDI+ ramps come
+ * as tables of up to 257 knots, most of them in between.
+ */
+export function neededStops(
+	offsets: readonly number[],
+	colors: ReadonlyArray<{ color: string; alpha: number }>,
+): number[] {
+	const n = offsets.length;
+	const channels = colors.map(({ color, alpha }) => {
+		const rgb = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color);
+		return rgb && [...rgb.slice(1).map((v) => parseInt(v, 16)), alpha * 255];
+	});
+	if (n < 3 || channels.some((v) => !v)) {
+		return offsets.map((_, k) => k);
+	}
+	const at = channels as number[][];
+	const kept = [0];
+	let from = 0;
+	// The slopes per channel that pass within one level (two roundings) of every stop since the last kept one.
+	let low = [-Infinity, -Infinity, -Infinity, -Infinity];
+	let high = [Infinity, Infinity, Infinity, Infinity];
+	for (let k = 1; k < n; k++) {
+		let run = offsets[k] - offsets[from];
+		const slope = (c: number, slack = 0): number => (at[k][c] + slack - at[from][c]) / run;
+		if (k - 1 > from && !(run > 0 && low.every((v, c) => slope(c) >= v && slope(c) <= high[c]))) {
+			from = k - 1;
+			kept.push(from);
+			low = low.map(() => -Infinity);
+			high = high.map(() => Infinity);
+			run = offsets[k] - offsets[from];
+		}
+		if (run > 0) {
+			low = low.map((v, c) => Math.max(v, slope(c, -1)));
+			high = high.map((v, c) => Math.min(v, slope(c, 1)));
+		} else {
+			// A hard edge: both of its stops stay.
+			kept.push(k);
+			from = k;
+			low = low.map(() => -Infinity);
+			high = high.map(() => Infinity);
+		}
+	}
+	if (from !== n - 1) {
+		kept.push(n - 1);
+	}
+	return kept;
+}
+
+/**
+ * The tile a linear gradient unrolls: the stops of one period, the first period (counted from the
+ * brush's own), how many there are, and whether every other one is mirrored.
+ */
+type GradientTile = [stops: ReadonlyArray<{ offset: number; color: string }>, first: number, count: number, mirrored: boolean];
+
 /** Gradient returned by {@link SvgContext.createLinearGradient}/`createRadialGradient`. */
 export class SvgGradient {
 	readonly uid = ++paintUid;
 	readonly stops: Array<{ offset: number; color: string }> = [];
+	/** Set for a tiled gradient, which SVG can repeat by itself. */
+	tile?: GradientTile;
 	constructor(
 		readonly type: 'linear' | 'radial',
 		readonly coords: number[],
@@ -945,7 +1008,20 @@ export class SvgContext {
 	}
 
 	private gradientNode(g: SvgGradient, id: string, space: Matrix): SvgNode {
-		const c = g.coords;
+		let c = g.coords;
+		let used: ReadonlyArray<{ offset: number; color: string }> = g.stops;
+		let spreadMethod: string | undefined;
+		if (g.tile) {
+			// A period that starts in another colour than it ends has a hard seam, which is placed
+			// per period below when the gradient runs along an axis.
+			const [stops, first, count, mirrored] = g.tile;
+			if (mirrored || stops[0]?.color === stops[stops.length - 1]?.color) {
+				const [x, y, dx, dy] = [c[0], c[1], (c[2] - c[0]) / count, (c[3] - c[1]) / count];
+				c = [x - dx * first, y - dy * first, x - dx * (first - 1), y - dy * (first - 1)];
+				used = stops;
+				spreadMethod = mirrored ? 'reflect' : 'repeat';
+			}
+		}
 		const attrs: SvgNode['attrs'] =
 			g.type === 'linear'
 				? { id, gradientUnits: 'userSpaceOnUse', x1: fmt(c[0]), y1: fmt(c[1]), x2: fmt(c[2]), y2: fmt(c[3]) }
@@ -962,7 +1038,10 @@ export class SvgContext {
 		if (!isIdentity(space)) {
 			attrs.gradientTransform = matrixAttr(space);
 		}
-		const sorted = [...g.stops].map((s, i) => ({ ...s, i })).sort((a, b) => a.offset - b.offset || a.i - b.i);
+		if (spreadMethod) {
+			attrs.spreadMethod = spreadMethod;
+		}
+		const sorted = [...used].map((s, i) => ({ ...s, i })).sort((a, b) => a.offset - b.offset || a.i - b.i);
 		const offsets = sorted.map((s) => s.offset);
 		if (g.type === 'linear') {
 			// A hard stop (two stops at one offset) whose seam lies within a
@@ -1008,8 +1087,9 @@ export class SvgContext {
 				}
 			}
 		}
-		const stops = sorted.map((s, k) => {
-			const col = parseCssColor(s.color);
+		const colors = sorted.map((s) => parseCssColor(s.color));
+		const stops = neededStops(offsets, colors).map((k) => {
+			const col = colors[k];
 			const sa: SvgNode['attrs'] = { offset: String(Math.round(offsets[k] * 1e6) / 1e6), 'stop-color': col.color };
 			if (col.alpha < 1) {
 				sa['stop-opacity'] = fmt(col.alpha);
@@ -1318,7 +1398,8 @@ export class SvgContext {
 		return { width: estimateTextWidth(text, size) } as TextMetrics;
 	}
 
-	fillText(text: string, x: number, y: number, maxWidth?: number): void {
+	/** `width` stretches or condenses the text, letters and all, by the measure of whatever font the viewer has. */
+	fillText(text: string, x: number, y: number, maxWidth?: number, width?: number): void {
 		this.shadow?.fillText(text, x, y, maxWidth as number);
 		if (!text || ![x, y].every(Number.isFinite)) {
 			return;
@@ -1359,12 +1440,12 @@ export class SvgContext {
 		if (paint.opacity < 1) {
 			attrs['fill-opacity'] = fmt(paint.opacity);
 		}
-		if (maxWidth !== undefined && Number.isFinite(maxWidth) && maxWidth > 0) {
-			const w = this.measureText(text).width;
-			if (w > maxWidth) {
-				attrs.textLength = fmt(maxWidth);
-				attrs.lengthAdjust = 'spacingAndGlyphs';
-			}
+		if (width === undefined && maxWidth! > 0 && Number.isFinite(maxWidth) && this.measureText(text).width > maxWidth!) {
+			width = maxWidth;
+		}
+		if (width !== undefined) {
+			attrs.textLength = fmt(width);
+			attrs.lengthAdjust = 'spacingAndGlyphs';
 		}
 		if (/^\s|\s$|\s\s/.test(text)) {
 			attrs['xml:space'] = 'preserve';

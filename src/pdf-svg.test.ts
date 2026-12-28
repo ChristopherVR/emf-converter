@@ -156,6 +156,29 @@ describe('svgTreeToPdf structure', () => {
 		expect(text).toContain('/Interpolate false');
 	});
 
+	it.each(['repeat', 'reflect'])('writes a gradient with spreadMethod %s out over the page', async (spreadMethod) => {
+		const tree = svg([
+			{ tag: 'defs', attrs: {}, children: [
+				{ tag: 'linearGradient', attrs: { id: 'g0', gradientUnits: 'userSpaceOnUse', x1: 10, y1: 0, x2: 30, y2: 0, spreadMethod }, children: [
+					{ tag: 'stop', attrs: { offset: 0, 'stop-color': '#ff0000' } },
+					{ tag: 'stop', attrs: { offset: 1, 'stop-color': '#0000ff' } },
+				] },
+			] },
+			{ tag: 'path', attrs: { d: 'M0 0l100 0 0 20-100 0z', fill: 'url(#g0)' } },
+		]);
+		const { text } = validatePdf((await svgTreeToPdf(tree, { compress: false }))!);
+		const [x1, , x2] = /\/Coords \[([^\]]+)\]/.exec(text)![1].split(' ').map(Number);
+		// Whole periods of 20 from x = 10 that cover 0 to 100.
+		expect([x1, x2]).toEqual([-10, 110]);
+		const ramps = [...text.matchAll(/\/C0 \[([^\]]+)\] \/C1 \[([^\]]+)\]/g)].filter((m) => m[1] !== m[2]);
+		// Six periods; repeated ones jump back in between.
+		expect(ramps).toHaveLength(spreadMethod === 'reflect' ? 6 : 11);
+		const [red, blue] = ['1 0 0', '0 0 1'];
+		// The period from -10 to 10 is the first before the gradient's own.
+		expect(ramps[0].slice(1)).toEqual(spreadMethod === 'reflect' ? [blue, red] : [red, blue]);
+		expect(ramps[spreadMethod === 'reflect' ? 1 : 2].slice(1)).toEqual([red, blue]);
+	});
+
 	it('embeds JPEG verbatim and PNG as RGB with an SMask', async () => {
 		const jpeg = encodeJpeg(new Uint8ClampedArray(16 * 16 * 4).fill(200), 16, 16);
 		const jpegUrl = `data:image/jpeg;base64,${bytesToBase64(jpeg)}`;

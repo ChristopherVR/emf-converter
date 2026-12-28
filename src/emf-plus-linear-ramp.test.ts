@@ -194,9 +194,15 @@ describe('SVG output of a linear gradient', () => {
 		const svg = (await convertMetafileToSvg(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer))!;
 		expect(svg).toContain('<linearGradient');
 		expect(svg).not.toContain('<image');
-		// Five presets on a 120 x 40 rectangle: a 64-interval table, 65 knots.
-		const stops = svg.match(/<stop /g) ?? [];
-		expect(stops.length).toBeGreaterThanOrEqual(65);
+		// Five presets on a 120 x 40 rectangle: a 64-interval table. Of its 65 knots only those that are not on the
+		// line between their neighbours are written, for each of the three periods.
+		const stops = [...svg.matchAll(/<stop offset="([^"]+)" stop-color="([^"]+)"/g)].map((m) => ({ knot: Number(m[1]) * 3 * 64, color: m[2] }));
+		expect(stops).toHaveLength(21);
+		for (const { knot } of stops) {
+			expect(Math.abs(knot - Math.round(knot))).toBeLessThan(1e-3);
+		}
+		// The second preset lies between knots 8 and 9, so its own colour is never reached.
+		expect(stops.slice(1, 3)).toMatchObject([{ color: '#f52600' }, { color: '#f82d02' }]);
 	});
 });
 

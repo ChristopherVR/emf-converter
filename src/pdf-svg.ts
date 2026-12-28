@@ -542,6 +542,9 @@ interface Stop {
 // The builder
 // ---------------------------------------------------------------------------
 
+/** Most periods a repeating gradient is written out into. */
+const MAX_GRADIENT_PERIODS = 2048;
+
 class PdfBuilder {
 	readonly writer = new PdfWriter();
 	readonly fontBook: PdfFontBook;
@@ -713,6 +716,45 @@ class PdfBuilder {
 		return stops;
 	}
 
+	/**
+	 * A linear gradient that repeats (`spreadMethod`), written out over the area `bounds`: a PDF shading can only
+	 * extend its end colours. `matrix` maps the gradient's space to that of `bounds`.
+	 */
+	private unrolled(
+		node: SvgNode,
+		stops: Stop[],
+		matrix: Matrix,
+		bounds: readonly number[],
+	): { node: SvgNode; stops: Stop[] } {
+		const { spreadMethod, id, x1, y1, x2, y2 } = node.attrs;
+		const i = inv(matrix);
+		const [x, y, dx, dy] = [numAttr(x1), numAttr(y1), numAttr(x2) - numAttr(x1), numAttr(y2) - numAttr(y1)];
+		const length = dx * dx + dy * dy;
+		if (node.tag !== 'linearGradient' || (spreadMethod !== 'repeat' && spreadMethod !== 'reflect') || !i || !length || !stops.length) {
+			return { node, stops };
+		}
+		const [l, t, r, b] = bounds;
+		const at = [[l, t], [r, t], [l, b], [r, b]].map(
+			([px, py]) => ((i[0] * px + i[2] * py + i[4] - x) * dx + (i[1] * px + i[3] * py + i[5] - y) * dy) / length,
+		);
+		const first = Math.floor(Math.min(...at));
+		const count = Math.max(1, Math.ceil(Math.max(...at)) - first);
+		if (!(count <= MAX_GRADIENT_PERIODS)) {
+			this.warnOnce('repeating gradient painted once: too many periods');
+			return { node, stops };
+		}
+		const all: Stop[] = [];
+		for (let k = 0; k < count; k++) {
+			const mirrored = spreadMethod === 'reflect' && (first + k) % 2 !== 0;
+			for (const s of mirrored ? [...stops].reverse() : stops) {
+				all.push({ ...s, offset: (k + (mirrored ? 1 - s.offset : s.offset)) / count });
+			}
+		}
+		const end = first + count;
+		const attrs = { ...node.attrs, id: `${id}:${first}:${end}`, x1: x + dx * first, y1: y + dy * first, x2: x + dx * end, y2: y + dy * end };
+		return { node: { ...node, attrs }, stops: all };
+	}
+
 	/** A stitched exponential function over `[0 1]` for the stops, with `channels` extracting each stop's value(s). */
 	private stopFunction(stops: Stop[], channels: (s: Stop) => number[]): number {
 		const pts = [...stops];
@@ -801,16 +843,16 @@ class PdfBuilder {
 		let colorOp: string;
 		const ref = urlRef(paint);
 		if (ref) {
-			const node = scope.defs.get(ref);
-			if (!node) {
+			const server = scope.defs.get(ref);
+			if (!server) {
 				return false;
 			}
-			if (node.tag === 'linearGradient' || node.tag === 'radialGradient') {
-				const stops = this.gradientStops(node);
+			if (server.tag === 'linearGradient' || server.tag === 'radialGradient') {
+				const gt = parseTransform(server.attrs.gradientTransform);
+				const { node, stops } = this.unrolled(server, this.gradientStops(server), mul(ctm, gt), c.bounds);
 				if (stops.length === 0) {
 					return false;
 				}
-				const gt = parseTransform(node.attrs.gradientTransform);
 				const alphas = new Set(stops.map((s) => s.alpha));
 				const shading = this.shadingObj(node, stops, false);
 				if (alphas.size === 1) {
@@ -832,8 +874,8 @@ class PdfBuilder {
 					);
 					colorOp = `/Pattern ${stroke ? 'CS' : 'cs'} ${c.res.use('Pattern', pattern)} ${stroke ? 'SCN' : 'scn'}`;
 				}
-			} else if (node.tag === 'pattern') {
-				const pattern = this.tilingPattern(node, ctm, scope);
+			} else if (server.tag === 'pattern') {
+				const pattern = this.tilingPattern(server, ctm, scope);
 				if (!pattern) {
 					return false;
 				}

@@ -36,6 +36,7 @@ import {
 } from './emf-gdi-text-layout';
 import type { CanvasContext, DrawState, EmfGdiReplayCtx } from './emf-types';
 import { readFloat } from './read-float';
+import { isSvgContext } from './svg-capabilities';
 
 type HAlign = 'left' | 'center' | 'right';
 
@@ -141,6 +142,35 @@ function verticalBaseline(textAlign: number): CanvasTextBaseline {
 	return vAlign === 0x18 ? 'alphabetic' : vAlign === 0x08 ? 'bottom' : 'top';
 }
 
+/** The average letter of an ordinary font, in ems. A LOGFONT says how wide it shall be (`lfWidth`). */
+const AVERAGE_LETTER = 0.45;
+/** How far fonts and the measure of a text are from that average, measured over nine Windows fonts. */
+const LETTER_TOLERANCE = 1.3;
+
+/**
+ * The words, or the single letters, of a run whose font has a width of its own, and how far to stretch each. The advances GDI
+ * recorded are those of the stretched font, so a word is as wide as they say, whatever font draws it. But a program can also
+ * put space between the letters. There is more room than letters of that width need then, and each letter is stretched by
+ * itself. The spaces between words count for neither: they are wider in justified text. Null when the letters have their
+ * natural width.
+ */
+function stretchedPieces(ctx: CanvasContext, text: string, dx: number[], letterWidth: number, size: number) {
+	const offsets = [...cumulativeGlyphOffsets(dx), totalGlyphAdvance(dx)];
+	const pieces = (pattern: RegExp) => [...text.matchAll(pattern)].map(({ 0: piece, index }) => {
+		const at = offsets[index];
+		const width = offsets[index + piece.length] - at;
+		return { piece, at, width, scale: width / ctx.measureText(piece).width, fitted: true };
+	}).filter(({ width, scale }) => width > 0 && scale < Infinity);
+	const words = pieces(/\S+/g);
+	const room = words.reduce((sum, { width }) => sum + width, 0) / words.reduce((sum, { width, scale }) => sum + width / scale, 0);
+	const scale = letterWidth / (AVERAGE_LETTER * size);
+	if (room > scale * LETTER_TOLERANCE) {
+		return scale * LETTER_TOLERANCE > 1 ? null : pieces(/\S/gu).map((letter) => ({ ...letter, scale, fitted: false }));
+	}
+	// The letters of Courier New are a third wider than the average by nature.
+	return room < 0.9 || scale > 1.4 ? words : null;
+}
+
 /** Paints the opaque text background and, per-glyph or as one run, the glyphs and decorations. */
 function paintRun(
 	ctx: CanvasContext,
@@ -151,6 +181,7 @@ function paintRun(
 	y: number,
 	align: HAlign,
 	fontScale: number,
+	letterWidth: number,
 	dyDevice: number[] | null = null,
 ): void {
 	const totalWidth = dxDevice ? totalGlyphAdvance(dxDevice) : ctx.measureText(text).width;
@@ -165,7 +196,25 @@ function paintRun(
 	}
 
 	ctx.fillStyle = state.textColor;
-	if (dxDevice) {
+	const pieces = dxDevice && !dyDevice && letterWidth
+		? stretchedPieces(ctx, text, dxDevice, letterWidth, fontSizePx(state, fontScale))
+		: null;
+	if (pieces) {
+		ctx.save();
+		ctx.textAlign = 'left';
+		for (const { piece, at, width, scale, fitted } of pieces) {
+			if (fitted && isSvgContext(ctx)) {
+				ctx.fillText(piece, runStartX + at, y, undefined, width);
+			} else {
+				ctx.save();
+				ctx.translate(runStartX + at, y);
+				ctx.scale(scale, 1);
+				ctx.fillText(piece, 0, 0);
+				ctx.restore();
+			}
+		}
+		ctx.restore();
+	} else if (dxDevice) {
 		const offsets = cumulativeGlyphOffsets(dxDevice);
 		const yOffsets = dyDevice ? cumulativeGlyphOffsets(dyDevice) : null;
 		const prevAlign = ctx.textAlign;
@@ -253,6 +302,7 @@ function handleExtTextOutW(
 
 	const basePoint = m ? gmapPoint(rCtx, refX, refY) : { x: gmx(rCtx, refX), y: gmy(rCtx, refY) };
 	const escapement = escapementToCanvasRadians(state.fontEscapementTenthDeg);
+	const letterWidth = Math.abs((state.fontDetails?.width ?? 0) * (advanceScale ?? gmw(rCtx, 1)));
 
 	if (m && fontScale > 0 && advanceScale) {
 		ctx.save();
@@ -268,16 +318,16 @@ function handleExtTextOutW(
 		if (escapement !== 0) {
 			ctx.rotate(escapement);
 		}
-		paintRun(ctx, state, text, dxDevice, 0, 0, align, fontScale, dyDevice);
+		paintRun(ctx, state, text, dxDevice, 0, 0, align, fontScale, letterWidth, dyDevice);
 		ctx.restore();
 	} else if (escapement !== 0) {
 		ctx.save();
 		ctx.translate(basePoint.x, basePoint.y);
 		ctx.rotate(escapement);
-		paintRun(ctx, state, text, dxDevice, 0, 0, align, fontScale, dyDevice);
+		paintRun(ctx, state, text, dxDevice, 0, 0, align, fontScale, letterWidth, dyDevice);
 		ctx.restore();
 	} else {
-		paintRun(ctx, state, text, dxDevice, basePoint.x, basePoint.y, align, fontScale, dyDevice);
+		paintRun(ctx, state, text, dxDevice, basePoint.x, basePoint.y, align, fontScale, letterWidth, dyDevice);
 	}
 	if (updateCP) {
 		const scale = advanceScale ?? gmw(rCtx, 1);
