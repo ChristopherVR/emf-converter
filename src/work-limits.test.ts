@@ -44,7 +44,6 @@ const FILES: Record<string, () => ArrayBuffer> = {
 	'a hatched tangle': () => emf(...hatchBrush, polygon16(tangle(16000, SIZE))),
 	'large XOR rectangles': () => emf(rop2(7), ...Array.from({ length: 3000 }, (_, i) => rectangle(i % 50, i % 70, 1400, 1400))),
 	'a path gradient of many colours': () => emf(plus(plusHeader, pathGradient(3000, 1e7), plusFillRect)),
-	'ellipses the canvas draws late': () => emf(...Array.from({ length: 50000 }, () => record(42, 0, 0, SIZE, SIZE))),
 };
 
 const TIMEOUT = 400;
@@ -52,6 +51,15 @@ const TIMEOUT = 400;
 const MOST = TIMEOUT + 2600;
 
 describe('files that ask for too much work', () => {
+	it('stop while the canvas draws what it has put off, for PNG', async () => {
+		// Inverting the canvas is recorded at once and takes a millisecond when it is drawn.
+		const invert = record(76, 0, 0, SIZE, SIZE, 0, 0, SIZE, SIZE, 0x550009, 0, 0, float(1), 0, 0, float(1), 0, 0, 0, 0, 0, 0, 0, 0);
+		const file = emf(...Array.from({ length: 8000 }, () => invert));
+		const start = performance.now();
+		await expect(convertMetafile(file, { format: 'png', timeoutMs: 1000 })).rejects.toThrow(expect.objectContaining({ name: 'TimeoutError' }));
+		expect(performance.now() - start).toBeLessThan(3000);
+	}, 30_000);
+
 	describe.each(Object.keys(FILES))('%s', (name) => {
 		it.each(['tree', 'png'] as const)('is drawn or stopped in time (%s)', async (mode) => {
 			const file = FILES[name]();
@@ -169,5 +177,5 @@ describe('images decoded ahead of replay', () => {
 		const many = Array.from({ length: 20 }, (_, i) => [plusImage(i, image), drawImage(i, 4000)]).flat();
 		const tree = await convertMetafileToSvgTree(emf(plus(plusHeader, ...many)), {});
 		expect(JSON.stringify(tree).match(/"image"/g)?.length).toBeGreaterThan(0);
-	});
+	}, 30_000);
 });

@@ -40,7 +40,7 @@ import { decodeDibToImageData } from './emf-dib-decoder';
 import type { GdiFontCollection } from './gdi-font-engine';
 import { decodeBmpFile, payloadSize, sniffImageMime } from './emf-image-payload';
 import { getEmfFrameBounds, parseEmfHeader, getRenderableEmfBounds, parseWmfHeader } from './emf-header-parser';
-import { watchClips } from './drawing-poll';
+import { hasClipRecords, hasWmfClipRecords, watchDrawing } from './drawing-poll';
 import { DEBUG_EMF, emfLog, emfWarn } from './emf-logging';
 import { resampleImage } from './emf-plus-image-resample';
 import { preDecodeEmfPlusImages } from './emf-plus-image-predecode';
@@ -411,7 +411,9 @@ async function replayMetafile(
 				emfLog('replayMetafile: surface creation failed');
 				return null;
 			}
-			watchDrawing(surface.ctx, budget);
+			if (budget && !isSvgContext(surface.ctx) && !hasClipRecords(view)) {
+				watchDrawing(surface.ctx);
+			}
 			surface.ctx.save();
 			const deferredImages = await runSliced(budget, replayEmfRecordsSteps(
 				view,
@@ -463,7 +465,9 @@ async function replayMetafile(
 		if (!surface) {
 			return null;
 		}
-		watchDrawing(surface.ctx, budget);
+		if (budget && !isSvgContext(surface.ctx) && !hasWmfClipRecords(view, header.headerSize)) {
+			watchDrawing(surface.ctx);
+		}
 		surface.ctx.save();
 		await runSliced(budget, replayWmfRecordsSteps(view, surface.ctx, header, surface.width, surface.height, {
 			wmfReferenceDpi: opts.wmfReferenceDpi,
@@ -481,13 +485,6 @@ async function replayMetafile(
 		emfWarn('replayMetafile: WMF EXCEPTION:', err instanceof Error ? err.message : err);
 		console.warn('[emf-converter] WMF conversion failed:', err instanceof Error ? err.message : err);
 		return null;
-	}
-}
-
-/** Lets the record loops time what a raster canvas draws late (see `drawing-poll.ts`). */
-function watchDrawing(ctx: CanvasContext, budget: Budget | null): void {
-	if (budget && !isSvgContext(ctx)) {
-		watchClips(ctx);
 	}
 }
 
