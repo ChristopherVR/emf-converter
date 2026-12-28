@@ -7,6 +7,7 @@ import { defineConfig, type Options } from 'tsup';
  * the PNG path reaches; esbuild fails the build if one misses an import.
  */
 export const LITE_MODULES = [
+	'edge-crossings',
 	'emf-ansi-johab',
 	'emf-gdi-chroma-tie-data',
 	'emf-gdi-illuminant-data',

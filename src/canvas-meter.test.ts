@@ -134,7 +134,7 @@ describe('the estimate', () => {
 			clip(ctx, [10, 10], [1400, 30], [700, 1490]);
 		};
 		expect(estimate(rows(300))).toBeLessThan(100);
-		expect(estimate(rows(20_000))).toBeGreaterThan(1500);
+		expect(estimate(rows(20_000))).toBeGreaterThan(estimate(rows(300)) * 500);
 	});
 
 	it('of a copy that may never be read counts only when it is', () => {
