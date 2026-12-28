@@ -268,6 +268,10 @@ export async function runSliced<T>(budget: Budget | null, generator: Generator<v
 			}
 		}
 		if (step.done) {
+			if (paused) {
+				// What replay has let go is freed before its result is read back and encoded.
+				await yieldToEventLoop();
+			}
 			return step.value;
 		}
 		if (paused) {

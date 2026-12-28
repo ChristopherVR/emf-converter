@@ -76,11 +76,25 @@ function zlibStored(raw: Uint8Array): Uint8Array {
 	return out;
 }
 
+/** Bytes given to the compressor at a time. */
+const PART = 1 << 16;
+
 /** zlib-compresses `raw` (platform CompressionStream, stored blocks when it is missing). */
 export async function zlibDeflate(raw: Uint8Array): Promise<Uint8Array> {
 	if (typeof CompressionStream === 'function' && typeof Response === 'function') {
 		try {
-			const stream = new Blob([raw as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new CompressionStream('deflate'));
+			// Handed over in parts and not as a `Blob`, which would be one more copy of all pixels.
+			let at = 0;
+			const parts = new ReadableStream<Uint8Array<ArrayBuffer>>({
+				pull(controller) {
+					if (at < raw.length) {
+						controller.enqueue(raw.subarray(at, (at += PART)) as Uint8Array<ArrayBuffer>);
+					} else {
+						controller.close();
+					}
+				},
+			});
+			const stream = parts.pipeThrough(new CompressionStream('deflate'));
 			return new Uint8Array(await new Response(stream).arrayBuffer());
 		} catch {
 			/* fall through to stored blocks */

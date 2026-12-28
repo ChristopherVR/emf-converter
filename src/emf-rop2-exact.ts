@@ -341,6 +341,7 @@ export function acquireScratch(w: number, h: number): Scratch | null {
  * `box`, through `scratch` and `drawImage` at identity, so the canvas's
  * ACTIVE CLIP applies: `putImageData` ignores clipping, which let an exact
  * ROP2 or pattern fill paint straight through a GDI clip region before.
+ * This is the last use of `scratch`: a large one is let go.
  */
 export function compositeOverlay(ctx: CanvasContext, box: PixelBox, scratch: Scratch, pixels: ImageData): void {
 	canvasPutImageData(scratch.ctx, pixels, 0, 0);
@@ -363,6 +364,10 @@ export function compositeOverlay(ctx: CanvasContext, box: PixelBox, scratch: Scr
 		draw.call(ctx, scratch.canvas, 0, 0, box.w, box.h, box.x, box.y, box.w, box.h);
 	} finally {
 		ctx.restore();
+	}
+	if (scratch.w * scratch.h > SCRATCH_CACHE_MAX_PIXELS && !usingSoftwareCanvas()) {
+		// Not kept for the next use; its memory would stay until the garbage collector runs.
+		Object.assign(scratch.canvas, { width: 1, height: 1 });
 	}
 }
 
