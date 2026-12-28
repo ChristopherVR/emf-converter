@@ -83,6 +83,19 @@ describe('the estimate', () => {
 		expect(clipped).toBeLessThan(whole / 100);
 	});
 
+	it('is nothing for transparent fills, and small for opaque ones whatever their notation', () => {
+		const fill = (style: string) => estimate((ctx) => {
+			ctx.fillStyle = style;
+			for (let i = 0; i < 1000; i++) {
+				ctx.fillRect(0, 0, SIZE, SIZE);
+			}
+		});
+		const blended = fill('rgba(10,20,30,0.500)');
+		expect(blended).toBeGreaterThan(20);
+		expect(fill('rgba(10,20,30,0.000)')).toBe(0);
+		expect(fill('rgba(10,20,30,1.000)')).toBeLessThan(blended / 3);
+	});
+
 	it('does not take a drawing for less because one of its corners is far away', () => {
 		const fill = (...far: Points) => estimate((ctx) => {
 			ctx.beginPath();

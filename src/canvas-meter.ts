@@ -127,6 +127,9 @@ export function meterCanvas(ctx: CanvasContext, budget: Budget, shown: boolean):
 		}
 	};
 	const draw = (drawn: Shape, size: number, each: number, edge = 0): void => {
+		if (each === 0) {
+			return;
+		}
 		// What has a point that is not finite is not drawn, or not known.
 		pixels += size * (each + (clip.masks ? MASKED : 0)) || 0;
 		edges += edge + clip.each * Math.min(1, drawn.area / Math.max(1, areaOf(clip.box))) || 0;
@@ -138,8 +141,12 @@ export function meterCanvas(ctx: CanvasContext, budget: Budget, shown: boolean):
 			check();
 		}
 	};
-	const rate = (style: unknown): number =>
-		ctx.globalCompositeOperation === 'source-over' && ctx.globalAlpha === 1 && typeof style === 'string' && !/^(rgba|hsla)/.test(style) ? SOLID : BLEND;
+	/** Milliseconds per pixel, 0 for what is transparent. */
+	const rate = (style: unknown): number => {
+		const name = typeof style === 'string' ? style : '';
+		const alpha = ctx.globalAlpha * (/^(rgb|hsl)a/.test(name) ? parseFloat(name.slice(name.lastIndexOf(',') + 1)) : 1);
+		return !(alpha > 0) ? 0 : name && alpha === 1 && ctx.globalCompositeOperation === 'source-over' ? SOLID : BLEND;
+	};
 
 	/** Runs `before` with the arguments of each call of `name`. */
 	const hook = (name: string, before: (...args: never[]) => void): void => {
@@ -192,7 +199,7 @@ export function meterCanvas(ctx: CanvasContext, budget: Budget, shown: boolean):
 	hook('drawImage', (image: { width: number; height: number }, ...at: number[]) => {
 		const [l, t, w = image.width, h = image.height] = at.length >= 8 ? at.slice(4) : at;
 		const drawn = path.rectangle(l, t, w, h);
-		draw(drawn, covered(drawn, clip), PICTURE);
+		draw(drawn, covered(drawn, clip), ctx.globalAlpha === 0 ? 0 : PICTURE);
 	});
 
 	hook('save', () => saved.push(clip));
