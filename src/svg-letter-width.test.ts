@@ -52,7 +52,7 @@ it('condenses single letters where a program put space between them', async () =
 	expect(runs.map(({ text }) => text)).toEqual(['K', 'C', '1', '1']);
 	expect(runs.every(({ attrs }) => attrs.textLength === undefined)).toBe(true);
 	const matrices = runs.map(({ attrs }) => /matrix\(([^)]+)\)/.exec(String(attrs.transform))![1].split(' ').map(Number));
-	for (const [a] of matrices) expect(a / matrices[0][3]).toBeCloseTo(12 / (0.45 * 40), 3);
+	for (const [a] of matrices) expect(a / matrices[0][3]).toBeCloseTo(12 / (0.441 * 40), 3);
 	expect(matrices.map(([, , , , e]) => e - matrices[0][4])).toEqual([0, 49, 100, 146]);
 });
 
@@ -107,4 +107,30 @@ it.each(['MS Sans Serif', 'Small Fonts', 'courier'])('leaves %s alone, a font of
 		expect(runs.map(({ text }) => text)).toEqual(['K', 'C', '1', '1']);
 		expect(runs.every(({ attrs }) => attrs.textLength === undefined && attrs.transform === undefined)).toBe(true);
 	}
+});
+
+it.each([
+	['Arial', 18, 'I', [11]],
+	['Arial', 18, 'WWW', [38, 38, 38]],
+	['Arial Narrow', 14, '2026', [18, 18, 18, 18]],
+	['Wingdings', 36, 'JKLM', [36, 36, 36, 36]],
+	['Gill Sans MT Condensed', 12, 'Total', [13, 13, 9, 13, 7]],
+	['Courier New', 24, 'KC11', [24, 24, 24, 24]],
+	['Cambria', 25, 'KC11', [25, 23, 22, 22]],
+])('leaves %s at its natural width of %i as it is, with space between the letters or not', async (face, width, text, dx) => {
+	for (const extra of [0, 4, 14]) {
+		const runs = await texts(width, text, dx.map((advance) => advance + extra), face);
+		expect(runs.map((node) => node.text)).toEqual([...text]);
+		expect(runs.every(({ attrs }) => attrs.textLength === undefined && attrs.transform === undefined)).toBe(true);
+	}
+});
+
+it('condenses the spaced letters of a font by its own average letter', async () => {
+	const [letter] = (await texts(10, 'KC11', [39, 41, 36, 36], 'Arial Narrow')).map(placed);
+	expect(letter.scale).toBeCloseTo(10 / (0.362 * 40), 3);
+});
+
+it('fits a script that Windows takes from another font to the recorded advances', async () => {
+	const [run] = await texts(14, '\u4f60\u597d', [28, 28], 'Arial Narrow');
+	expect(run.attrs.textLength).toBe('56');
 });

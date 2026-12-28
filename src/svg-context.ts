@@ -56,6 +56,7 @@ import { checkBudget, checkBudgetAt, requestPause, type Budget } from './abort-b
 import { encodePng } from './png-encoder';
 import { PathBuilder, flattenPath, pointInPolylines, type PathSeg } from './canvas-path';
 import { SoftwareRasterCanvas, SoftwareRasterContext, isSoftwareRaster } from './software-raster';
+import { letterScales } from './font-letter-width';
 import { estimateTextWidth, parseFont } from './text-estimate';
 import { SVG_CONTEXT } from './svg-capabilities';
 import { bytesToBase64 } from './svg-tree';
@@ -1403,6 +1404,8 @@ export class SvgContext {
 		const size = parseFont(this.state.font).size;
 		return { width: estimateTextWidth(text, size) } as TextMetrics;
 	}
+
+	readonly letterScales = letterScales;
 
 	/** `width` stretches or condenses the text, letters and all, by the measure of whatever font the viewer has. */
 	fillText(text: string, x: number, y: number, maxWidth?: number, width?: number): void {
