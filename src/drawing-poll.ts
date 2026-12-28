@@ -15,7 +15,8 @@
  * a read with no clip active can still change what is drawn under a clip
  * later. So a drawing that sets a clip anywhere is not read at all
  * ({@link hasClipRecords}), and no drawing is read while replay clips to a
- * shape for its own use.
+ * shape for its own use. What such a drawing puts off is estimated instead
+ * (`canvas-meter.ts`).
  *
  * SVG output is not polled: its shadow canvas is called only when something
  * reads it back (`lazy-canvas.ts`), and most drawings never do.

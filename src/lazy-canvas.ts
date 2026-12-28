@@ -13,10 +13,11 @@
  */
 
 import { checkBudgetAt } from './abort-budget';
+import { expectRead } from './canvas-meter';
 import type { CanvasContext } from './emf-types';
 
-/** The number of entries (names, counts and arguments) at which the calls are made without waiting for a read. */
-const MAX_LOG = 4_000_000;
+/** The number of entries (calls and their arguments) at which the calls are made without waiting for a read. */
+const MAX_LOG = 8_000_000;
 
 /** Calls that return nothing and can wait. */
 const DEFERRED = [
@@ -32,6 +33,11 @@ const IMMEDIATE = ['getImageData', 'putImageData', 'drawImage', 'isPointInPath',
 
 type Call = (...args: unknown[]) => unknown;
 type Target = Record<string, unknown>;
+/** A call with `count` arguments, or for -1 the setting of a property. One object serves all of a kind. */
+interface Kind {
+	name: string;
+	count: number;
+}
 
 /**
  * `real` behind a log. `probe` makes a small context to try a font on: a
@@ -52,8 +58,7 @@ export function lazyCanvas(real: CanvasContext, probe: () => CanvasContext | nul
 		let round = 0;
 		for (let i = 0; i < calls.length; ) {
 			checkBudgetAt(++round);
-			const name = calls[i++] as string;
-			const count = calls[i++] as number;
+			const { name, count } = calls[i++] as Kind;
 			if (count < 0) {
 				target[name] = calls[i++];
 			} else {
@@ -64,13 +69,16 @@ export function lazyCanvas(real: CanvasContext, probe: () => CanvasContext | nul
 	};
 	const room = (): void => {
 		if (log.length > MAX_LOG) {
+			// So many that the canvas starts to draw them by itself.
+			expectRead(real);
 			play();
 		}
 	};
 
 	for (const name of DEFERRED) {
+		const kinds: Kind[] = [];
 		lazy[name] = (...args: unknown[]) => {
-			log.push(name, args.length);
+			log.push((kinds[args.length] ??= { name, count: args.length }));
 			for (const arg of args) {
 				log.push(Array.isArray(arg) ? [...arg] : arg);
 			}
@@ -78,6 +86,7 @@ export function lazyCanvas(real: CanvasContext, probe: () => CanvasContext | nul
 		};
 	}
 	for (const name of PROPERTIES) {
+		const kind: Kind = { name, count: -1 };
 		Object.defineProperty(lazy, name, {
 			set(value: unknown) {
 				if (name === 'font' && !fonts.has(value)) {
@@ -88,7 +97,7 @@ export function lazyCanvas(real: CanvasContext, probe: () => CanvasContext | nul
 				if (typeof value === 'object' && value) {
 					paints.add(value);
 				}
-				log.push(name, -1, value);
+				log.push(kind, value);
 				room();
 			},
 		});
@@ -96,6 +105,9 @@ export function lazyCanvas(real: CanvasContext, probe: () => CanvasContext | nul
 	for (const name of IMMEDIATE) {
 		if (typeof target[name] === 'function') {
 			lazy[name] = (...args: unknown[]) => {
+				if (name === 'getImageData') {
+					expectRead(real);
+				}
 				play();
 				return (target[name] as Call).apply(real, args);
 			};

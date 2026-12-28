@@ -40,6 +40,7 @@ import { decodeDibToImageData } from './emf-dib-decoder';
 import type { GdiFontCollection } from './gdi-font-engine';
 import { decodeBmpFile, payloadSize, sniffImageMime } from './emf-image-payload';
 import { getEmfFrameBounds, parseEmfHeader, getRenderableEmfBounds, parseWmfHeader } from './emf-header-parser';
+import { meterCanvas } from './canvas-meter';
 import { hasClipRecords, hasWmfClipRecords, watchDrawing } from './drawing-poll';
 import { DEBUG_EMF, emfLog, emfWarn } from './emf-logging';
 import { resampleImage } from './emf-plus-image-resample';
@@ -411,9 +412,7 @@ async function replayMetafile(
 				emfLog('replayMetafile: surface creation failed');
 				return null;
 			}
-			if (budget && !isSvgContext(surface.ctx) && !hasClipRecords(view)) {
-				watchDrawing(surface.ctx);
-			}
+			timeDrawing(surface.ctx, budget, hasClipRecords(view));
 			surface.ctx.save();
 			const deferredImages = await runSliced(budget, replayEmfRecordsSteps(
 				view,
@@ -465,9 +464,7 @@ async function replayMetafile(
 		if (!surface) {
 			return null;
 		}
-		if (budget && !isSvgContext(surface.ctx) && !hasWmfClipRecords(view, header.headerSize)) {
-			watchDrawing(surface.ctx);
-		}
+		timeDrawing(surface.ctx, budget, hasWmfClipRecords(view, header.headerSize));
 		surface.ctx.save();
 		await runSliced(budget, replayWmfRecordsSteps(view, surface.ctx, header, surface.width, surface.height, {
 			wmfReferenceDpi: opts.wmfReferenceDpi,
@@ -485,6 +482,18 @@ async function replayMetafile(
 		emfWarn('replayMetafile: WMF EXCEPTION:', err instanceof Error ? err.message : err);
 		console.warn('[emf-converter] WMF conversion failed:', err instanceof Error ? err.message : err);
 		return null;
+	}
+}
+
+/** Keeps what a raster canvas puts off within the time limit: by reading it back, or by an estimate where a read could change it. */
+function timeDrawing(ctx: CanvasContext, budget: Budget | null, clips: boolean): void {
+	if (!budget || isSvgContext(ctx)) {
+		return;
+	}
+	if (!clips) {
+		watchDrawing(ctx);
+	} else if (budget.timed) {
+		meterCanvas(ctx, budget, true);
 	}
 }
 
@@ -1211,6 +1220,9 @@ export async function replayToSvgContext(
 					opts.exactRasterOps === false
 						? null
 						: (createCanvas(lw, lh, opts.maxWidth, opts.maxHeight, dpiScale, opts.maxCanvasDimension)?.ctx ?? null);
+				if (budget?.timed && shadow) {
+					meterCanvas(shadow, budget, false);
+				}
 				svg = new SvgContext(size.w, size.h, { shadow, idPrefix, imageResampling: opts.imageResampling });
 				return { ctx: svg as unknown as CanvasContext, width: size.w, height: size.h };
 			},

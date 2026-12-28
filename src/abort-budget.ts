@@ -66,6 +66,24 @@ export class Budget {
 		throw this.reason.value;
 	}
 
+	/** True with a `timeoutMs`; a signal alone says nothing about how long is left. */
+	get timed(): boolean {
+		return this.timeoutMs !== undefined;
+	}
+
+	/** Whether work of `ms` milliseconds, begun at `since`, ends before the time is up. */
+	fits(since: number, ms: number): boolean {
+		return since + ms <= this.deadline;
+	}
+
+	/** Stops now, as if the time were up, when that work does not fit. */
+	expect(since: number, ms: number): void {
+		if (!this.fits(since, ms)) {
+			this.reason ??= { value: timeoutError() };
+		}
+		this.check();
+	}
+
 	/** Rethrows the reason if the budget has tripped (also when the throw was swallowed). */
 	throwIfTripped(): void {
 		if (this.reason) {
