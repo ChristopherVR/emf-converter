@@ -47,6 +47,9 @@ export function dropIdleClips(ctx: CanvasContext): void {
 		}
 	};
 	const play = (): void => {
+		if (waiting.length === 0) {
+			return;
+		}
 		const calls = waiting;
 		[waiting, saves, again] = [[], [], []];
 		make(calls);
