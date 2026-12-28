@@ -205,9 +205,20 @@ try {
 const quick = await convertMetafileToDataUrl(buffer, { timeoutMs: 5000 });
 ```
 
-When the signal aborts, the promise rejects with `signal.reason` (an `AbortError` when there is none). A `null` result still means the buffer is not a valid metafile. Conversion checks the signal at every record, so it stops within about one record's work. A single very large record, such as one giant blit, can overrun. With a `signal`, conversion yields to the event loop about every 16 ms.
+When the signal aborts, the promise rejects with `signal.reason` (an `AbortError` when there is none). A `null` result still means the buffer is not a valid metafile. Conversion checks the signal and the time limit at every record and inside the long loops of one record (scan conversion, dashes, gradients, tiles), so an ordinary file stops soon after the limit. A single call into the canvas or an image decoder cannot be interrupted, and a file made to be slow can keep one busy for several seconds or longer. Convert untrusted files in a worker or a process that you can stop. With a `signal`, conversion yields to the event loop about every 16 ms.
 
 `timeoutMs` limits the work on the file. The time a first conversion spends loading the canvas backend and the converter's own modules does not count towards it. To limit that as well, pass `signal: AbortSignal.timeout(ms)`.
+
+### Memory
+
+Some limits hold without a `timeoutMs`, so that a small file cannot claim gigabytes:
+
+- Shapes are rasterised only as far as the picture shows them (and up to 1,024 pixels around it).
+- Pictures and texture brushes in an EMF+ file are decoded before drawing up to 256 megapixels per file and 8,192 pixels on a side, and only if something draws them. Larger or further pictures are decoded one at a time when they are drawn. Larger or further texture brushes are filled with a flat color, with a `console.warn`.
+- A single embedded picture of more than 256 megapixels is left out, with a `console.warn`.
+- An EMF+ picture or texture without compression, split over several records, of which less than half arrived is not drawn. When more arrived, the missing bytes count as zero.
+- A record that needs too much memory or work (more than 4 million points in one curve or outline, for example) is left out, with a `console.warn`, and the rest of the file is drawn.
+- An EMF+ coordinate that is not a number counts as zero or its record is skipped, and one beyond a billion counts as a billion.
 
 ## Browser bundle size
 

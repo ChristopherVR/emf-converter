@@ -25,6 +25,16 @@ On 27 December 2026 (v5.1.0), all 910 report comparisons match Windows RGB exact
 
 - **Red-eye.** A direct call made after earlier calls in the same process differs. A stateless converter reproduces a fresh process, so this is not planned.
 
+## Hostile files
+
+A small file can still keep the converter busy past `timeoutMs`, or take more than 2 GB. Measured on Windows with Node 24 and `timeoutMs: 2000`; the times vary by about a third. Most of the overrun is inside one canvas call, which cannot be interrupted, so users of untrusted files need a worker or process they can stop.
+
+- **EMF+ clip paths with fills, SVG.** 23 KB runs for more than 20 seconds. The raster copy behind the SVG applies thousands of clip paths in one read. To settle: intersect the clips in our own code, with the same antialiasing as the canvas.
+- **Nested `SelectClipPath`.** 764 bytes take 4.5 to 5.5 seconds, and 34 KB up to 6.3 seconds and 1.9 GB. The first clip is thousands of rectangles with fractional edges, and combining it with the next is one canvas call. Dropping or merging rectangles changes edge pixels.
+- **Many drawings on the raster copy, SVG.** 20 by 20 nested metafiles (9.5 KB) take 5.5 to 8 seconds and 50,000 WMF ellipses (700 KB) take 7 to 9. The canvas draws everything it has put off at one `save()` or read. Reading it back earlier would make ordinary SVG output with a time limit many times slower.
+- **Canvases of 8192 by 8192 pixels.** Raster operations on one take 2.2 GB as PNG and 3.9 GB as SVG (7 KB). Each needs several copies of 256 MB. To settle: work in bands.
+- **Saved clips in a browser.** 4,000 clip paths in 0.75 MB take 2.6 GB in a browser, and 200,000 pairs of `SaveDC` and a clip 1.8 GB. To settle: share the saved clips.
+
 ## Tooling
 
 - Regenerating existing fixture groups on the Windows runner can change their PNGs, because the runner's OS, fonts and DPI differ. Compare before replacing committed fixtures; the `environment-*.json` manifests record the versions.
