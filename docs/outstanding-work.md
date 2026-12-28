@@ -29,14 +29,13 @@ On 27 December 2026 (v5.1.0), all 910 report comparisons match Windows RGB exact
 
 ## Hostile files
 
-A small file can still keep the converter busy past `timeoutMs`, or take more than 2 GB. Measured on Windows with Node 24 and `timeoutMs: 2000`; the times vary by about a third. Most of the overrun is inside one canvas call, which cannot be interrupted, so users of untrusted files need a worker or process they can stop.
+A small file can still take more than 2 GB, or run past `timeoutMs`. Measured on Windows with Node 24 and `timeoutMs: 2000`; the times vary by about a third. A canvas call cannot be interrupted, so users of untrusted files need a worker or process they can stop.
 
-- **EMF+ clip paths with fills, SVG.** 23 KB runs for more than 20 seconds. The raster copy behind the SVG applies thousands of clip paths in one read. To settle: intersect the clips in our own code, with the same antialiasing as the canvas.
-- **Nested `SelectClipPath`.** 764 bytes take 4.5 to 5.5 seconds, and 34 KB up to 6.3 seconds and 1.9 GB. The first clip is thousands of rectangles with fractional edges, and combining it with the next is one canvas call. Dropping or merging rectangles changes edge pixels.
-- **Many slow drawings and a clip, PNG.** 5,000 inverting `PatBlt` records (0.5 MB) with one clip record take 6 to 7 seconds, and 20,000 (2 MB) about 30, as in 5.1.1; without a clip both stop on time. The canvas draws up to 32 MB of recorded calls at once. Reading it back sooner splits the recording elsewhere, which changes edge pixels under a clip and, with nested clips, can draw outside them, so a drawing with a clip record is not read back. To settle: a canvas that applies clips the same way wherever its recording is split.
-- **Canvases of 8192 by 8192 pixels.** Raster operations on one take 2.2 GB as PNG and 3.9 GB as SVG (7 KB). Each needs several copies of 256 MB. To settle: work in bands.
-- **Saved clips in a browser.** 4,000 clip paths in 0.75 MB take 2.6 GB in a browser, and 200,000 pairs of `SaveDC` and a clip 1.8 GB. To settle: share the saved clips.
-- **PDF.** `timeoutMs` covers reading and drawing the metafile, not writing the PDF afterwards. The stops of repeating gradients are limited there, other work is not.
+- **Drawing under a clip, up to twice the limit.** What the canvas puts off under a clip is estimated (`canvas-meter.ts`), and only half of the estimate counts, so that a drawing which could end in time is not stopped. 5,000 inverting `PatBlt` records and a clip (0.5 MB) take 3.6 seconds; 20,000 stop after 0.3. Text and `strokeRect` are not estimated, nor is work in a browser's own `clip()`. No metafile in our collection has a canvas read estimated at more than 5 ms. Reading the canvas back under a clip would be exact, but it splits the recording, which changes edge pixels.
+- **Canvases of 8192 by 8192 pixels.** One raster operation takes 1.9 GB as PNG and 3.0 GB as SVG (156 bytes), and 300 of them 2.4 GB and 3.0 GB. Each needs several copies of 256 MB, and the canvas frees what one record has read back only after that record. To settle: work in bands.
+- **SVG with pictures.** The raster copy behind an SVG is drawn only when something reads it, but every picture counts as a read. A file with many slow drawings and a picture still has them drawn.
+- **Clips that are drawn under, in a browser.** Clips that nothing is drawn under are left out, which took 10,000 pairs of `SaveDC` and a clip from more than 6 GB to 0.5. With a drawing under each of some thousand clips that all add a shape, all shapes are still applied again for each. Without `timeoutMs` that takes minutes. To settle: add only the new shape to the canvas's clip, which must not change how `@napi-rs/canvas` splits its recording.
+- **PDF.** `timeoutMs` stops the writing of a PDF between two paths or objects, not inside the compression of one.
 
 ## Tooling
 
