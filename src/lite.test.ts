@@ -109,9 +109,11 @@ describe('lite build', () => {
 		});
 		const bytes = result.outputFiles[0].contents;
 		// 427 KB minified and 160 KB gzipped when written, 460 KB and 175 KB
-		// with the work limits (the full browser build is about 1.4 MB
-		// minified); raise these only on purpose.
-		expect(bytes.length).toBeLessThan(462_000);
-		expect(gzipSync(bytes).length).toBeLessThan(175_000);
+		// with the work limits, 6 KB more with the estimate of what is drawn
+		// under a clip and without idle clips: a browser went on for 10 seconds
+		// after a limit of 2, and took gigabytes (the full browser build is
+		// about 1.4 MB minified); raise these only on purpose.
+		expect(bytes.length).toBeLessThan(467_000);
+		expect(gzipSync(bytes).length).toBeLessThan(178_000);
 	});
 });
