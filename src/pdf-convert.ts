@@ -5,6 +5,7 @@
  * @module pdf-convert
  */
 
+import { BUDGET, budgetFor } from './abort-budget';
 import { convertMetafileToSvgTree, type SvgConvertOptions } from './emf-converter';
 import type { MetafileInput } from './metafile-input';
 import { svgTreeToPdf, type PdfOptions } from './pdf-svg';
@@ -25,6 +26,7 @@ export async function convertMetafileToPdf(
 	buffer: MetafileInput,
 	options: PdfConvertOptions = {},
 ): Promise<Uint8Array | null> {
-	const tree = await convertMetafileToSvgTree(buffer, { ...options, includeSize: true });
-	return tree ? svgTreeToPdf(tree, options) : null;
+	const limited = { ...options, [BUDGET]: budgetFor(options) ?? undefined };
+	const tree = await convertMetafileToSvgTree(buffer, { ...limited, includeSize: true });
+	return tree ? svgTreeToPdf(tree, limited) : null;
 }

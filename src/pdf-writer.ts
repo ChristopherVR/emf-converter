@@ -7,6 +7,7 @@
  * @module pdf-writer
  */
 
+import type { Budget } from './abort-budget';
 import { zlibDeflate } from './png-encoder';
 
 /** Encodes a string of code points 0..255 as bytes (PDF syntax is ASCII/Latin-1). */
@@ -100,9 +101,10 @@ export class PdfWriter {
 
 	/**
 	 * Serialises the file. `root` is the catalog's object number, `info` the
-	 * optional document-information dictionary's.
+	 * optional document-information dictionary's. `budget` can stop it between
+	 * two objects.
 	 */
-	async finish(root: number, info?: number): Promise<Uint8Array> {
+	async finish(root: number, info?: number, budget?: Budget | null): Promise<Uint8Array> {
 		const chunks: Uint8Array[] = [];
 		const offsets: number[] = [0];
 		let pos = 0;
@@ -113,6 +115,7 @@ export class PdfWriter {
 		// The binary comment tells transfer tools the file is not text.
 		push(Uint8Array.from([...latin1Bytes('%PDF-1.7\n%'), 0xe2, 0xe3, 0xcf, 0xd3, 0x0a]));
 		for (let n = 1; n < this.objects.length; n++) {
+			budget?.check();
 			const body = this.objects[n] ?? { kind: 'raw' as const, bytes: latin1Bytes('null') };
 			offsets[n] = pos;
 			push(latin1Bytes(`${n} 0 obj\n`));

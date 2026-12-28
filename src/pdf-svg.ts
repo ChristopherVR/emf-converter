@@ -24,6 +24,7 @@
  * @module pdf-svg
  */
 
+import { BUDGET, checkBudget, checkBudgetAt, runSliced, yieldDue, type Budget } from './abort-budget';
 import { decodeImageBytesBuiltIn } from './emf-canvas-helpers';
 import { emfWarn } from './emf-logging';
 import { PdfFontBook, type PdfFont } from './pdf-font';
@@ -269,7 +270,9 @@ export function svgPathToPdf(d: string): string {
 		cx = x;
 		cy = y;
 	};
+	let round = 0;
 	while (i < toks.length) {
+		checkBudgetAt(round++);
 		if (/^[a-zA-Z]$/.test(toks[i])) {
 			cmd = toks[i++];
 			if (cmd === 'z' || cmd === 'Z') {
@@ -560,7 +563,7 @@ class PdfBuilder {
 	readonly compress: boolean;
 	private readonly warned = new Set<string>();
 
-	constructor(private readonly options: PdfOptions) {
+	constructor(private readonly options: PdfOptions, private readonly budget: Budget | null) {
 		this.compress = options.compress ?? true;
 		this.fontBook = new PdfFontBook(this.writer, options.fonts ?? [], this.compress);
 	}
@@ -575,6 +578,7 @@ class PdfBuilder {
 	// ---- image preparation (async decode, before the synchronous walk) ----
 
 	async prepare(node: SvgNode): Promise<void> {
+		this.budget?.check();
 		if (node.tag === 'image') {
 			const href = node.attrs.href ?? node.attrs['xlink:href'];
 			if (typeof href === 'string' && !this.prepared.has(href)) {
@@ -974,6 +978,7 @@ class PdfBuilder {
 	// ---- rendering ----
 
 	private clipOps(c: Content, value: string | number | undefined, scope: Scope, depth = 0): void {
+		checkBudget();
 		const id = urlRef(value);
 		const node = id ? scope.defs.get(id) : undefined;
 		if (!node || node.tag !== 'clipPath' || depth > 64) {
@@ -1008,6 +1013,7 @@ class PdfBuilder {
 
 	/** Renders a node under `ctm` (user space to the stream's base space). */
 	render(node: SvgNode, c: Content, ctm: Matrix, scope: Scope): void {
+		checkBudget();
 		switch (node.tag) {
 			case 'defs':
 			case 'clipPath':
@@ -1187,6 +1193,7 @@ class PdfBuilder {
 		const glyphs: Array<{ hex: string; advance: number } | null> = [];
 		const cps: number[] = [];
 		for (let k = 0; k < text.length; k++) {
+			checkBudgetAt(k);
 			const cp = text.codePointAt(k)!;
 			cps[k] = cp;
 			glyphs[k] = cp < 0x20 ? null : font.glyph(cp);
@@ -1230,6 +1237,7 @@ class PdfBuilder {
 			if (cps[k] === -1) {
 				continue;
 			}
+			checkBudgetAt(k);
 			const x = k < xs.length ? xs[k] : k === 0 ? x0 : px + padv * size;
 			const y = ys.length ? ys[Math.min(k, ys.length - 1)] : 0;
 			const g = glyphs[k];
@@ -1269,6 +1277,7 @@ function pxSize(v: string | number | undefined): number | null {
  * @param options - See {@link PdfOptions}.
  */
 export async function svgTreeToPdf(tree: SvgNode, options: PdfOptions = {}): Promise<Uint8Array | null> {
+	const budget = (options as { [BUDGET]?: Budget })[BUDGET] ?? null;
 	try {
 		if (tree.tag !== 'svg') {
 			return null;
@@ -1279,7 +1288,7 @@ export async function svgTreeToPdf(tree: SvgNode, options: PdfOptions = {}): Pro
 		if (!widthPx || !heightPx) {
 			return null;
 		}
-		const builder = new PdfBuilder(options);
+		const builder = new PdfBuilder(options, budget);
 		await builder.prepare(tree);
 
 		// User space -> CSS px (viewBox), then px -> points with the y axis flipped.
@@ -1309,10 +1318,15 @@ export async function svgTreeToPdf(tree: SvgNode, options: PdfOptions = {}): Pro
 			// A page larger than the drawing must not show anything outside the drawing's viewport.
 			content.ops.push(`${num(vbx)} ${num(vby)} ${num(vbw)} ${num(vbh)} re W n`);
 		}
-		for (const child of tree.children ?? []) {
-			builder.render(child, content, base, scope);
-		}
-		builder.fontBook.finish();
+		await runSliced(budget, (function* () {
+			for (const child of tree.children ?? []) {
+				builder.render(child, content, base, scope);
+				if (yieldDue()) {
+					yield;
+				}
+			}
+			builder.fontBook.finish();
+		})());
 
 		const w = builder.writer;
 		const pages = w.reserve();
@@ -1328,8 +1342,9 @@ export async function svgTreeToPdf(tree: SvgNode, options: PdfOptions = {}): Pro
 		const info = w.add(
 			`<< /Producer ${pdfTextString('emf-converter')}${options.title ? ` /Title ${pdfTextString(options.title)}` : ''} >>`,
 		);
-		return await w.finish(catalog, info);
+		return await w.finish(catalog, info, budget);
 	} catch (err) {
+		budget?.throwIfTripped();
 		emfWarn('PDF: serialisation failed:', err instanceof Error ? err.message : err);
 		return null;
 	}
