@@ -11,7 +11,7 @@ import { convertMetafile, convertMetafileToSvgTree } from './emf-converter';
 import { createContinuationAccumulator, feedEmfPlusObjectRecord } from './emf-plus-continuation';
 import { preDecodeEmfPlusImages } from './emf-plus-image-predecode';
 import { predecodeLimits, preDecodeEmfPlusTextures } from './emf-plus-texture-predecode';
-import { SIZE, VERSION, drawImage, emf, float, hatchBrush, pen, plus, plusHeader, plusImage, plusRecord, plusTexture, png, polygon16, record, rectangle, rop2, tangle } from './work-limits.fixture-helper';
+import { SIZE, VERSION, drawImage, emf, float, hatchBrush, pen, plus, plusHeader, plusImage, plusRecord, plusTexture, png, polygon16, record, rectangle, rop2, tangle, words } from './work-limits.fixture-helper';
 
 beforeAll(async () => {
 	await ensureNodeCanvasModule();
@@ -30,6 +30,14 @@ const pathGradient = (n: number, size: number): number[] => {
 	const colors = Array.from({ length: n }, (_, i) => 0xff000000 | (i * 99991));
 	return plusRecord(0x4008, 0x100, [VERSION, 3, 0, 0, 0xffffffff, float(750), float(750), n, ...colors, n, ...points]);
 };
+/** A path gradient whose boundary is `n` curves of about `size` units. */
+const curvedGradient = (n: number, size: number): number[] => {
+	const points = Array.from({ length: n * 3 + 1 }, (_, i) => [float(size * Math.cos(i * 2.399)), float(size * Math.sin(i * 2.399))]).flat();
+	const types = Buffer.alloc(Math.ceil((n * 3 + 1) / 4) * 4, 3);
+	types[0] = 0;
+	const path = [VERSION, n * 3 + 1, 0, ...points, ...words(types)];
+	return plusRecord(0x4008, 0x100, [VERSION, 3, 1, 4, 0xffffffff, 0, 0, 1, 0xff112233, path.length * 4, ...path]);
+};
 const plusFillRect = plusRecord(0x400a, 0x4000, [0, 1, 0, SIZE | (SIZE << 16)]);
 
 const FILES: Record<string, () => ArrayBuffer> = {
@@ -44,6 +52,8 @@ const FILES: Record<string, () => ArrayBuffer> = {
 	'a hatched tangle': () => emf(...hatchBrush, polygon16(tangle(16000, SIZE))),
 	'large XOR rectangles': () => emf(rop2(7), ...Array.from({ length: 3000 }, (_, i) => rectangle(i % 50, i % 70, 1400, 1400))),
 	'a path gradient of many colours': () => emf(plus(plusHeader, pathGradient(3000, 1e7), plusFillRect)),
+	'a path gradient of enlarged curves': () =>
+		emf(plus(plusHeader, plusRecord(0x402a, 0, [float(1e4), 0, 0, float(1e4), float(700), float(700)]), curvedGradient(3000, 10), plusFillRect)),
 	'ellipses the canvas draws late': () => emf(...Array.from({ length: 50000 }, () => record(42, 0, 0, SIZE, SIZE))),
 };
 
