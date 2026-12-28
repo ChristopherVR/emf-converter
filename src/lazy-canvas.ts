@@ -20,7 +20,8 @@ import type { CanvasContext } from './emf-types';
 const MAX_NUMBERS = 4_000_000;
 const MAX_CALLS = 8_000_000;
 /** The log grows by blocks, so that a long one is never copied. */
-const BLOCK = 1 << 14;
+const BITS = 14;
+const BLOCK = 1 << BITS;
 
 /** Calls that return nothing and can wait. */
 const DEFERRED = [
@@ -43,6 +44,9 @@ interface Kind {
 	others: number;
 }
 
+/** In place of a block that has been read. A `subarray` would keep the memory it was cut from. */
+const NONE = new Uint16Array(0);
+
 /** A list of numbers in blocks of a typed array. */
 class Numbers {
 	length = 0;
@@ -51,20 +55,21 @@ class Numbers {
 	constructor(private readonly block: () => Float64Array | Uint16Array) {}
 
 	push(value: number): void {
-		const block = Math.floor(this.length / BLOCK);
+		const block = this.length >>> BITS;
 		if (block === this.blocks.length) {
 			this.blocks.push(this.block());
 		}
-		this.blocks[block][this.length++ % BLOCK] = value;
+		this.blocks[block][this.length++ & (BLOCK - 1)] = value;
 	}
 
 	/** Item `i`; those before its block are let go. */
 	take(i: number): number {
-		const at = Math.floor(i / BLOCK);
-		if (at > 0 && i % BLOCK === 0) {
-			this.blocks[at - 1] = this.blocks[at].subarray(0, 0);
+		const at = i >>> BITS;
+		const within = i & (BLOCK - 1);
+		if (within === 0 && at > 0) {
+			this.blocks[at - 1] = NONE;
 		}
-		return this.blocks[at][i % BLOCK];
+		return this.blocks[at][within];
 	}
 
 	/** Empties it; a single block is kept, because a canvas may be read after every few calls. */
@@ -111,31 +116,48 @@ export function lazyCanvas(real: CanvasContext, probe: () => CanvasContext | nul
 		spare = played;
 		let number = 0;
 		let other = 0;
+		let last = -1;
+		let method: Call | undefined;
 		try {
 			for (let i = 0; i < calls.length; i++) {
 				checkBudgetAt(i + 1);
-				const { name, count, others: mask } = kinds[calls.take(i)];
+				const id = calls.take(i);
+				const { name, count, others: mask } = kinds[id];
 				if (count < 0) {
 					target[name] = others[other++];
+					continue;
+				}
+				if (id !== last) {
+					method = target[name] as Call;
+					last = id;
+				}
+				if (count === 2 && mask === 0) {
+					// Nearly always a point, and there may be millions.
+					const x = numbers.take(number++);
+					method!.call(real, x, numbers.take(number++));
 					continue;
 				}
 				const args: unknown[] = [];
 				for (let k = 0; k < count; k++) {
 					args.push(mask & (1 << k) ? others[other++] : numbers.take(number++));
 				}
-				(target[name] as Call).apply(real, args);
+				method!.apply(real, args);
 			}
 		} finally {
 			played.clear();
 		}
 	};
 	/** Notes a call; `ids` are the kinds of this name that were seen. */
-	const note = (ids: number[], name: string, count: number, mask: number): void => {
+	const note = (ids: number[], name: string, count: number, mask: number): number => {
 		let id = ids.find((seen) => kinds[seen].count === count && kinds[seen].others === mask);
 		if (id === undefined) {
 			id = kinds.push({ name, count, others: mask }) - 1;
 			ids.push(id);
 		}
+		record(id);
+		return id;
+	};
+	const record = (id: number): void => {
 		log.calls.push(id);
 		if (log.numbers.length > MAX_NUMBERS || log.calls.length > MAX_CALLS || log.others.length > MAX_NUMBERS) {
 			// So many that the canvas starts to draw them by itself.
@@ -146,7 +168,7 @@ export function lazyCanvas(real: CanvasContext, probe: () => CanvasContext | nul
 
 	for (const name of DEFERRED) {
 		const ids: number[] = [];
-		lazy[name] = (...args: unknown[]) => {
+		const noteAll = (args: unknown[]): number => {
 			let mask = 0;
 			for (let k = 0; k < args.length; k++) {
 				const arg = args[k];
@@ -157,7 +179,20 @@ export function lazyCanvas(real: CanvasContext, probe: () => CanvasContext | nul
 					log.others.push(Array.isArray(arg) ? [...arg] : arg);
 				}
 			}
-			note(ids, name, args.length, mask);
+			return note(ids, name, args.length, mask);
+		};
+		/** The kind of a call with two numbers, which takes no list of arguments from its second time on. */
+		let point = -1;
+		lazy[name] = function (x: unknown, y: unknown): void {
+			if (arguments.length !== 2 || typeof x !== 'number' || typeof y !== 'number') {
+				noteAll([...arguments]);
+			} else if (point < 0) {
+				point = noteAll([x, y]);
+			} else {
+				log.numbers.push(x);
+				log.numbers.push(y);
+				record(point);
+			}
 		};
 	}
 	for (const name of PROPERTIES) {

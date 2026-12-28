@@ -19,7 +19,6 @@ export interface Shape {
 }
 
 export const areaOf = (box: Box): number => Math.max(0, box[2] - box[0]) * Math.max(0, box[3] - box[1]);
-const within = (v: number, from: number, to: number): number => Math.min(Math.max(v, from), to);
 
 /**
  * A point outside `clip` counts as one on its edge, so that lines beside it
@@ -43,14 +42,21 @@ export function measurePath(matrix: () => Matrix, clip: () => Box) {
 	let largest = 0;
 	let area = 0;
 
-	const pixel = (px: number, py: number): [number, number] => {
+	/** The pixel of the last point given to {@link toPixel}: without a list, as there may be millions. */
+	let atX = 0;
+	let atY = 0;
+	const toPixel = (px: number, py: number): void => {
 		const m = matrix();
-		const [l, t, r, b] = clip();
+		const within = clip();
 		const u = m.a * px + m.c * py + m.e;
 		const v = m.b * px + m.d * py + m.f;
-		const at: [number, number] = [within(u, l, r), within(v, t, b)];
-		cut ||= at[0] !== u || at[1] !== v;
-		return at;
+		atX = u < within[0] ? within[0] : u > within[2] ? within[2] : u;
+		atY = v < within[1] ? within[1] : v > within[3] ? within[3] : v;
+		cut ||= atX !== u || atY !== v;
+	};
+	const pixel = (px: number, py: number): [number, number] => {
+		toPixel(px, py);
+		return [atX, atY];
 	};
 	const reach = (toX: number, toY: number): void => {
 		if (toX < box[0] || toX > box[2] || toY < box[1] || toY > box[3]) {
@@ -86,8 +92,9 @@ export function measurePath(matrix: () => Matrix, clip: () => Box) {
 	};
 	const move = (px: number, py: number): void => {
 		close();
-		[x, y] = pixel(px, py);
-		[x0, y0] = [x, y];
+		toPixel(px, py);
+		x = x0 = atX;
+		y = y0 = atY;
 		if (figures++ === 0) {
 			box = [x, y, x, y];
 		}
@@ -97,7 +104,8 @@ export function measurePath(matrix: () => Matrix, clip: () => Box) {
 		if (figures === 0) {
 			move(px, py);
 		}
-		line(...pixel(px, py));
+		toPixel(px, py);
+		line(atX, atY);
 	};
 	const boxOf = (l: number, t: number, w: number, h: number): Box => {
 		const at = [pixel(l, t), pixel(l + w, t), pixel(l + w, t + h), pixel(l, t + h)];
