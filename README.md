@@ -249,6 +249,7 @@ Some limits hold without a `timeoutMs`, so that a small file cannot claim gigaby
 - An EMF+ picture or texture without compression, split over several records, of which less than half arrived is not drawn. When more arrived, the missing bytes count as zero.
 - A record that needs too much memory or work (more than 4 million points in one curve or outline, for example) is left out, with a `console.warn`, and the rest of the file is drawn.
 - An EMF+ coordinate that is not a number counts as zero or its record is skipped, and one beyond a billion counts as a billion.
+- A GDI picture stretched in `HALFTONE` mode to more than 100 megapixels, or to more than 65,536 pixels on a side, is drawn with the nearest pixels instead of smoothed, with a `console.warn`.
 
 ### Browser bundle size
 

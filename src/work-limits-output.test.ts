@@ -102,6 +102,40 @@ describe('a time limit', () => {
 	}, 30_000);
 });
 
+describe('a HALFTONE stretch', () => {
+	it('of more than 64 megapixels shows the part of the picture that is on the canvas', async () => {
+		const [side, to, at] = [600, 8200, -3000];
+		const bgr = Buffer.alloc(side * side * 3);
+		for (let y = 0; y < side; y++) {
+			for (let x = 0; x < side; x++) {
+				// Bottom row first; red runs from left to right and green from top to bottom.
+				bgr[(y * side + x) * 3 + 1] = Math.floor(((side - 1 - y) * 255) / side);
+				bgr[(y * side + x) * 3 + 2] = Math.floor((x * 255) / side);
+			}
+		}
+		const px = await pixels(emf(record(21, 4), stretchDib(side, side, bgr, at, at, to, to)));
+		let off = 0;
+		for (let y = 0; y < SIZE; y += 50) {
+			for (let x = 0; x < SIZE; x += 50) {
+				const i = (y * SIZE + x) * 4;
+				off = Math.max(off, Math.abs(px[i] - ((x - at) * 255) / to), Math.abs(px[i + 1] - ((y - at) * 255) / to));
+			}
+		}
+		expect(off).toBeLessThan(4);
+	}, 60_000);
+
+	it('above 100 megapixels gives way to the nearest pixel, with a warning', async () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const file = (mode: number): ArrayBuffer => {
+			const stretch = stretchDib(4, 4, Buffer.from(Array.from({ length: 48 }, (_, i) => i * 5)), -3000, -3000, 11000, 11000);
+			return emf(record(21, mode), stretch, stretch);
+		};
+		const smooth = await convert(file(4), { format: 'png' });
+		expect(warn.mock.calls.filter(([text]) => String(text).includes('nearest pixels'))).toHaveLength(1);
+		expect(smooth.equals(await convert(file(3), { format: 'png' }))).toBe(true);
+	}, 30_000);
+});
+
 describe('a shape of very many spans', () => {
 	it('keeps every dash above the gaps of an opaque dashed line', async () => {
 		const zigzag = Array.from({ length: 400 }, (_, i): [number, number] => [Math.floor(i * 3.75), i & 1 ? 20 : SIZE - 20]);

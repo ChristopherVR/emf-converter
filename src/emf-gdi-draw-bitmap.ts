@@ -95,21 +95,14 @@ export function patternOperand(rCtx: EmfGdiReplayCtx, brush: RealizedBrush): Rop
 		);
 }
 
-/**
- * Draws the source rectangle of the decoded source into `target` so it lands
- * on the (possibly mirrored) destination rect, expressed relative to
- * `target`'s own origin (`offsetX`, `offsetY`). A negative destination or
- * source extent mirrors the image on that axis, as GDI's StretchBlt does;
- * both negative cancel out. Every stretch mode resamples in JavaScript (see
- * `emf-gdi-stretch.ts`): the non-HALFTONE modes exactly like GDI, HALFTONE
- * like Windows' halftone engine, which also applies the colour adjustment.
- */
 /** Above this many destination pixels only those on the canvas are computed. */
 const MAX_STRETCH_PIXELS = 64 * 1024 * 1024;
 /** A canvas has no longer side than this in any environment. */
 const MAX_STRETCH_SIDE = 65536;
 /** Source or destination pixels up to which a HALFTONE stretch is smoothed (it holds up to 20 bytes for each). */
 const MAX_HALFTONE_PIXELS = 100 * 1024 * 1024;
+/** Drawings that already reported a HALFTONE stretch above the limit. */
+const roughened = new WeakSet<object>();
 
 /**
  * How to stretch a bitmap whose record asks for an extreme size: `part` is
@@ -137,21 +130,36 @@ function stretchLimits(
 	return { smooth, part: { x, y, w: Math.max(0, Math.min(w, size.w - left) - x), h: Math.max(0, Math.min(h, size.h - top) - y) } };
 }
 
+/**
+ * Draws the source rectangle of the decoded source into `target` so it lands
+ * on the (possibly mirrored) destination rect, expressed relative to
+ * `target`'s own origin (`offsetX`, `offsetY`). A negative destination or
+ * source extent mirrors the image on that axis, as GDI's StretchBlt does;
+ * both negative cancel out. Every stretch mode resamples in JavaScript (see
+ * `emf-gdi-stretch.ts`): the non-HALFTONE modes exactly like GDI, HALFTONE
+ * like Windows' halftone engine, which also applies the colour adjustment.
+ */
 function drawSourceMapped(
+	rCtx: EmfGdiReplayCtx,
 	target: CanvasContext,
 	decoded: DecodedSource,
 	req: BlitRequest,
 	offsetX: number,
 	offsetY: number,
-	mode: number,
-	brushOrgX: number,
-	brushOrgY: number,
 ): void {
+	const { stretchBltMode: mode, brushOrgX, brushOrgY } = rCtx.state;
 	const dLeft = Math.min(req.dx, req.dx + req.dw) - offsetX;
 	const dTop = Math.min(req.dy, req.dy + req.dh) - offsetY;
-	const { smooth, part } = stretchLimits(target, decoded.pixels, req, Math.round(dLeft), Math.round(dTop));
+	const limits = stretchLimits(target, decoded.pixels, req, Math.round(dLeft), Math.round(dTop));
+	const halftone = mode === HALFTONE && limits.smooth;
+	// The halftone engine always computes the whole picture.
+	const part = halftone ? undefined : limits.part;
+	if (mode === HALFTONE && !halftone && !roughened.has(rCtx)) {
+		roughened.add(rCtx);
+		console.warn('[emf-converter] A picture is stretched too far to be smoothed; it is drawn with the nearest pixels.');
+	}
 	const px =
-		mode === HALFTONE && smooth
+		halftone
 			? stretchHalftone(
 				decoded.pixels, req.sx, req.sy, req.sw, req.sh, req.dw, req.dh,
 				decoded.adjust, decoded.adjustAfterSampling, req.dibOrigin === 'bottom-left',
@@ -329,7 +337,7 @@ function runTernary(rCtx: EmfGdiReplayCtx, req: BlitRequest, index: number, uses
 		if (!decoded) {
 			return;
 		}
-		drawSourceMapped(layer.ctx, decoded.decoded, decoded.req, rect.x, rect.y, rCtx.state.stretchBltMode, rCtx.state.brushOrgX, rCtx.state.brushOrgY);
+		drawSourceMapped(rCtx, layer.ctx, decoded.decoded, decoded.req, rect.x, rect.y);
 		src = canvasGetImageData(layer.ctx, 0, 0, rect.w, rect.h);
 	}
 	const dst = canvasGetImageData(ctx, rect.x, rect.y, rect.w, rect.h);
@@ -661,7 +669,7 @@ function executeBlit(rCtx: EmfGdiReplayCtx, request: BlitRequest): void {
 		case 'copy': {
 			const decoded = decodeSource(rCtx, req);
 			if (decoded) {
-				drawSourceMapped(ctx, decoded.decoded, decoded.req, 0, 0, rCtx.state.stretchBltMode, rCtx.state.brushOrgX, rCtx.state.brushOrgY);
+				drawSourceMapped(rCtx, ctx, decoded.decoded, decoded.req, 0, 0);
 			}
 			return;
 		}
