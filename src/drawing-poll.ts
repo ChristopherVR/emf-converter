@@ -17,8 +17,8 @@
  * ({@link hasClipRecords}), and no drawing is read while replay clips to a
  * shape for its own use.
  *
- * SVG output is not polled: its shadow canvas is rasterised only if something
- * reads it back, and most drawings never do.
+ * SVG output is not polled: its shadow canvas is called only when something
+ * reads it back (`lazy-canvas.ts`), and most drawings never do.
  *
  * @module drawing-poll
  */

@@ -32,7 +32,8 @@
  * `getImageData` returns the true destination; the pixels such an operation
  * changes are emitted as `<image>` patches (unchanged pixels stay
  * transparent, so the vector content underneath keeps showing through).
- * The shadow is the canvas backend when one exists, and otherwise the
+ * The shadow is the canvas backend when one exists (called only once
+ * something reads it, see `lazy-canvas.ts`), and otherwise the
  * built-in pure-JavaScript rasteriser (`software-raster.ts`), which renders
  * everything but glyphs. Pixels under text are therefore UNKNOWN to that
  * shadow ({@link SvgContext.unknownPixels}); raster ops keep every result
@@ -54,6 +55,7 @@ import {
 } from './emf-canvas-helpers';
 import { checkBudget, checkBudgetAt, requestPause, type Budget } from './abort-budget';
 import { encodePng } from './png-encoder';
+import { lazyCanvas } from './lazy-canvas';
 import { PathBuilder, flattenPath, pointInPolylines, type PathSeg } from './canvas-path';
 import { SoftwareRasterCanvas, SoftwareRasterContext, isSoftwareRaster } from './software-raster';
 import { letterScales } from './font-letter-width';
@@ -593,7 +595,8 @@ export class SvgContext {
 
 	constructor(width: number, height: number, options: SvgContextOptions = {}) {
 		this.canvas = { width, height, svgContext: this };
-		this.shadow = options.shadow ?? null;
+		const shadow = options.shadow ?? null;
+		this.shadow = shadow && !(shadow instanceof SoftwareRasterContext) ? lazyCanvas(shadow, () => createTempCanvas(1, 1)?.ctx ?? null) : shadow;
 		this.imageResampling = options.imageResampling ?? 'renderer';
 		this.idPrefix = options.idPrefix ?? 'emf-';
 		this.state = {
