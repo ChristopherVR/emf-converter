@@ -32,6 +32,7 @@ import {
 	decodeDeferredImageBytes,
 	decodeImageBytesBuiltIn,
 	ensureNodeCanvasModule,
+	isNodeCanvasBackendReady,
 	usingSoftwareCanvas,
 	DEFAULT_DPI_SCALE,
 	type Drawable,
@@ -43,6 +44,7 @@ import { getEmfFrameBounds, parseEmfHeader, getRenderableEmfBounds, parseWmfHead
 import { meterCanvas } from './canvas-meter';
 import { hasClipRecords, hasWmfClipRecords, watchDrawing } from './drawing-poll';
 import { DEBUG_EMF, emfLog, emfWarn } from './emf-logging';
+import { dropIdleClips } from './idle-clips';
 import { resampleImage } from './emf-plus-image-resample';
 import { preDecodeEmfPlusImages } from './emf-plus-image-predecode';
 import { predecodeLimits, preDecodeEmfPlusTextures } from './emf-plus-texture-predecode';
@@ -412,7 +414,7 @@ async function replayMetafile(
 				emfLog('replayMetafile: surface creation failed');
 				return null;
 			}
-			timeDrawing(surface.ctx, budget, hasClipRecords(view));
+			prepareDrawing(surface.ctx, budget, hasClipRecords(view));
 			surface.ctx.save();
 			const deferredImages = await runSliced(budget, replayEmfRecordsSteps(
 				view,
@@ -464,7 +466,7 @@ async function replayMetafile(
 		if (!surface) {
 			return null;
 		}
-		timeDrawing(surface.ctx, budget, hasWmfClipRecords(view, header.headerSize));
+		prepareDrawing(surface.ctx, budget, hasWmfClipRecords(view, header.headerSize));
 		surface.ctx.save();
 		await runSliced(budget, replayWmfRecordsSteps(view, surface.ctx, header, surface.width, surface.height, {
 			wmfReferenceDpi: opts.wmfReferenceDpi,
@@ -485,15 +487,23 @@ async function replayMetafile(
 	}
 }
 
-/** Keeps what a raster canvas puts off within the time limit: by reading it back, or by an estimate where a read could change it. */
-function timeDrawing(ctx: CanvasContext, budget: Budget | null, clips: boolean): void {
-	if (!budget || isSvgContext(ctx)) {
+/**
+ * Keeps what a raster canvas puts off within the time limit, by reading it back, or by an estimate where a read could
+ * change it. In a browser it also keeps clips that nothing is drawn under from piling up.
+ */
+function prepareDrawing(ctx: CanvasContext, budget: Budget | null, clips: boolean): void {
+	if (isSvgContext(ctx)) {
 		return;
 	}
-	if (!clips) {
+	if (clips) {
+		if (budget?.timed) {
+			meterCanvas(ctx, budget, true);
+		}
+		if (!isNodeCanvasBackendReady() && !usingSoftwareCanvas()) {
+			dropIdleClips(ctx);
+		}
+	} else if (budget) {
 		watchDrawing(ctx);
-	} else if (budget.timed) {
-		meterCanvas(ctx, budget, true);
 	}
 }
 
