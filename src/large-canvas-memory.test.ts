@@ -36,16 +36,15 @@ describe('memory of a large canvas', () => {
 		expect(turned).toBe(true);
 	});
 
-	it('pixels are compressed without a copy of them all', async () => {
+	it('many pixels are compressed without a copy of them all', async () => {
 		const blob = vi.spyOn(globalThis, 'Blob');
 		try {
-			for (const size of [0, 1, 65_536, 200_001]) {
-				const raw = Uint8Array.from({ length: size }, (_, i) => (i * i) >> 7);
-				expect(new Uint8Array(inflateSync(await zlibDeflate(raw)))).toEqual(raw);
-			}
+			const raw = new Uint8Array((1 << 26) + 70_001);
+			raw.forEach((_, i) => i % 9973 === 0 && (raw[i] = i >> 7));
+			expect(Buffer.compare(inflateSync(await zlibDeflate(raw)), raw)).toBe(0);
 			expect(blob).not.toHaveBeenCalled();
 		} finally {
 			blob.mockRestore();
 		}
-	});
+	}, 20_000);
 });

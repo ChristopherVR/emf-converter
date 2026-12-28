@@ -76,25 +76,32 @@ function zlibStored(raw: Uint8Array): Uint8Array {
 	return out;
 }
 
-/** Bytes given to the compressor at a time. */
+/** Data larger than this is not copied into a `Blob`, which is a little faster. */
+const LARGE = 1 << 26;
+/** Bytes of it given to the compressor at a time. */
 const PART = 1 << 16;
+
+function streamOf(raw: Uint8Array<ArrayBuffer>): ReadableStream<Uint8Array<ArrayBuffer>> {
+	if (raw.length <= LARGE) {
+		return new Blob([raw]).stream();
+	}
+	let at = 0;
+	return new ReadableStream({
+		pull(controller) {
+			if (at < raw.length) {
+				controller.enqueue(raw.subarray(at, (at += PART)));
+			} else {
+				controller.close();
+			}
+		},
+	});
+}
 
 /** zlib-compresses `raw` (platform CompressionStream, stored blocks when it is missing). */
 export async function zlibDeflate(raw: Uint8Array): Promise<Uint8Array> {
 	if (typeof CompressionStream === 'function' && typeof Response === 'function') {
 		try {
-			// Handed over in parts and not as a `Blob`, which would be one more copy of all pixels.
-			let at = 0;
-			const parts = new ReadableStream<Uint8Array<ArrayBuffer>>({
-				pull(controller) {
-					if (at < raw.length) {
-						controller.enqueue(raw.subarray(at, (at += PART)) as Uint8Array<ArrayBuffer>);
-					} else {
-						controller.close();
-					}
-				},
-			});
-			const stream = parts.pipeThrough(new CompressionStream('deflate'));
+			const stream = streamOf(raw as Uint8Array<ArrayBuffer>).pipeThrough(new CompressionStream('deflate'));
 			return new Uint8Array(await new Response(stream).arrayBuffer());
 		} catch {
 			/* fall through to stored blocks */
