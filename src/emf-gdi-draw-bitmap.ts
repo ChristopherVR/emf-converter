@@ -801,10 +801,10 @@ function handleStretchDibits(
 	if (recSize < 80) {
 		return true;
 	}
-	const xDest = view.getInt32(dataOff + 16, true);
-	const yDest = view.getInt32(dataOff + 20, true);
-	const cxDest = view.getInt32(dataOff + 64, true);
-	const cyDest = view.getInt32(dataOff + 68, true);
+	let xDest = view.getInt32(dataOff + 16, true);
+	let yDest = view.getInt32(dataOff + 20, true);
+	let cxDest = view.getInt32(dataOff + 64, true);
+	let cyDest = view.getInt32(dataOff + 68, true);
 	const rop = view.getUint32(dataOff + 60, true);
 	const source = sourceOf(
 		offset,
@@ -814,10 +814,28 @@ function handleStretchDibits(
 		view.getUint32(dataOff + 52, true),
 		view.getUint32(dataOff + 56, true),
 	);
-	const sx = view.getInt32(dataOff + 24, true);
-	const sy = view.getInt32(dataOff + 28, true);
-	const sw = view.getInt32(dataOff + 32, true);
-	const sh = view.getInt32(dataOff + 36, true);
+	let sx = view.getInt32(dataOff + 24, true);
+	let sy = view.getInt32(dataOff + 28, true);
+	let sw = view.getInt32(dataOff + 32, true);
+	let sh = view.getInt32(dataOff + 36, true);
+	// Of a source rect that reaches over the DIB, GDI draws the part that exists and leaves the rest
+	// of the destination as it was.
+	if (source && view.getUint32(source.bmi, true) >= 40 && sw > 0 && sh > 0) {
+		const width = view.getInt32(source.bmi + 4, true);
+		const height = Math.abs(view.getInt32(source.bmi + 8, true));
+		const left = Math.max(0, sx);
+		const right = Math.min(width, sx + sw);
+		const bottom = Math.max(0, sy);
+		const top = Math.min(height, sy + sh);
+		if (right <= left || top <= bottom) {
+			return true;
+		}
+		xDest += ((left - sx) * cxDest) / sw;
+		cxDest *= (right - left) / sw;
+		yDest += ((sy + sh - top) * cyDest) / sh;
+		cyDest *= (top - bottom) / sh;
+		[sx, sy, sw, sh] = [left, bottom, right - left, top - bottom];
+	}
 	if (hasWorldRotation(rCtx)) {
 		executeRotatedBlit(rCtx, xDest, yDest, cxDest, cyDest, rop, source, sx, sy, sw, sh, 'bottom-left', true);
 		return true;
