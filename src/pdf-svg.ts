@@ -1203,10 +1203,9 @@ class PdfBuilder {
 				glyphs[k] = null;
 			}
 		}
-		// Single-position text (canvas fillText): alignment, baseline and textLength apply.
+		// Single-position text (canvas fillText): alignment and textLength apply.
 		let stretch = 1;
 		let shiftX = 0;
-		let shiftY = 0;
 		if (xs.length <= 1) {
 			const width = font.width(text) * size;
 			const target = numAttr(a.textLength, 0);
@@ -1215,20 +1214,20 @@ class PdfBuilder {
 			}
 			const anchor = a['text-anchor'];
 			shiftX = anchor === 'middle' ? (-width * stretch) / 2 : anchor === 'end' ? -width * stretch : 0;
-			const baseline = a['dominant-baseline'];
-			shiftY =
-				baseline === 'text-before-edge'
-					? font.ascent * size
-					: baseline === 'central'
-						? ((font.ascent - font.descent) / 2) * size
-						: baseline === 'text-after-edge'
-							? -font.descent * size
-							: baseline === 'hanging'
-								? font.ascent * size * 0.8
-								: baseline === 'ideographic'
-									? -font.descent * size
-									: 0;
 		}
+		const baseline = a['dominant-baseline'];
+		const shiftY =
+			baseline === 'text-before-edge'
+				? font.ascent * size
+				: baseline === 'central'
+					? ((font.ascent - font.descent) / 2) * size
+					: baseline === 'text-after-edge'
+						? -font.descent * size
+						: baseline === 'hanging'
+							? font.ascent * size * 0.8
+							: baseline === 'ideographic'
+								? -font.descent * size
+								: 0;
 		const x0 = xs[0] ?? 0;
 		c.ops.push('BT', `${c.res.use('Font', font.obj)} ${num(size)} Tf`);
 		let px = x0;

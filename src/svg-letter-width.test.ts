@@ -25,7 +25,7 @@ function emf(letterWidth: number, text: string, dx: number[], face: string): Arr
 	return view.buffer as ArrayBuffer;
 }
 
-const texts = async (width: number, text = 'KC11', dx = [19, 21, 16, 16], face = 'Arial') => {
+const elements = async (width: number, text = 'KC11', dx = [19, 21, 16, 16], face = 'Arial') => {
 	const found: SvgNode[] = [];
 	const visit = (node: SvgNode) => {
 		if (node.tag === 'text') found.push(node);
@@ -34,6 +34,31 @@ const texts = async (width: number, text = 'KC11', dx = [19, 21, 16, 16], face =
 	visit((await convertMetafileToSvgTree(emf(width, text, dx, face)))!);
 	return found;
 };
+
+/** The texts, and each letter of an element with a list of places by itself. */
+const texts = async (...args: Parameters<typeof elements>) =>
+	(await elements(...args)).flatMap((node) => {
+		const places = String(node.attrs.x).split(' ');
+		if (places.length === 1) return [node];
+		expect(places).toHaveLength(node.text!.length);
+		return places.map((x, i) => ({ ...node, text: node.text![i], attrs: { ...node.attrs, x } }));
+	});
+
+it('writes letters with places of their own as one element', async () => {
+	const [run, ...rest] = await elements(0, 'fi KC', [10, 11, 12, 13, 14]);
+	expect(rest).toHaveLength(0);
+	expect(run).toMatchObject({ text: 'fi KC', attrs: { x: '10 20 31 43 56', y: '20' } });
+});
+
+it.each([
+	['Arabic', '\u0633\u0644\u0627\u0645'],
+	['Hebrew', '\u05e9\u05dc\u05d5\u05dd'],
+	['accents apart from their letters', 'e\u0301a'],
+	['a tab', 'a\tb'],
+])('keeps letters that change with their neighbours apart: %s', async (_, text) => {
+	const runs = await elements(0, text, [...text].map(() => 20));
+	expect(runs.map((node) => node.text)).toEqual([...text]);
+});
 
 it('condenses the letters of a font with a width of its own to the advances GDI recorded', async () => {
 	const [run, ...rest] = await texts(12);

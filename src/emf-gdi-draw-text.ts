@@ -237,9 +237,15 @@ function paintRun(
 		const yOffsets = dyDevice ? cumulativeGlyphOffsets(dyDevice) : null;
 		const prevAlign = ctx.textAlign;
 		ctx.textAlign = 'left';
-		for (let i = 0; i < text.length && i < offsets.length; i++) {
-			checkBudgetAt(i);
-			ctx.fillText(text[i], runStartX + offsets[i], y + (yOffsets?.[i] ?? 0));
+		const letters = text.slice(0, offsets.length);
+		if (isSvgContext(ctx)) {
+			const xs = offsets.slice(0, letters.length).map((offset) => runStartX + offset);
+			ctx.fillLetters(letters, xs, xs.map((_, i) => y + (yOffsets?.[i] ?? 0)));
+		} else {
+			for (let i = 0; i < letters.length; i++) {
+				checkBudgetAt(i);
+				ctx.fillText(letters[i], runStartX + offsets[i], y + (yOffsets?.[i] ?? 0));
+			}
 		}
 		ctx.textAlign = prevAlign;
 	} else {
