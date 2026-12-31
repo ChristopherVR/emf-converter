@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 This file is generated from [Conventional Commits](https://www.conventionalcommits.org)
 by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [5.1.4](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.1.4) - 2026-12-31
+
+### Build & CI
+
+- **deps-dev:** Bump vue-tsc (#49) ([7c2b9b7](https://github.com/ChristopherVR/emf-converter/commit/7c2b9b70d47b0b7462e2dc5c03f59e928e51025e))
+
 ## [5.1.3](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.1.3) - 2026-12-28
 
 ### Bug Fixes
