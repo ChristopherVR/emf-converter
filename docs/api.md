@@ -126,6 +126,7 @@ Extends `EmfConvertOptions`.
 | ----------------- | ----------------------- | --------------------- | ----------- |
 | `gdiAntialias`    | `boolean`               | `true`                | `false` embeds the aliased GDI shape pixels as image patches instead of smooth vector edges. |
 | `exactRasterOps`  | `boolean`               | `true`                | `false` skips the raster mirror and approximates destination-reading raster operations with SVG `mix-blend-mode`. |
+| `nonScalingHairlines` | `boolean` | `false` | Keep vector strokes drawn with a zero-width GDI pen one CSS pixel wide as the SVG is resized. Uses `vector-effect="non-scaling-stroke"`. A one-unit pen still scales with the picture. |
 | `imageResampling` | `'renderer' \| 'exact'` | `'renderer'`          | `'exact'` renders EMF+ `DrawImage` at device resolution with the GDI+ resampling kernel instead of letting the SVG renderer scale the image. |
 | `includeSize`     | `boolean`               | `true`                | Emit `width` and `height` on the root `<svg>`. `viewBox` is always emitted. |
 | `idPrefix`        | `string`                | `emf1-`, `emf2-`, ... | Prefix for generated element ids. Use a unique value per inlined SVG. |

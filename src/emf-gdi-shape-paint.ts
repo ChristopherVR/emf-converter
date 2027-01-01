@@ -98,7 +98,7 @@ import {
 	type DeviceBox,
 	type StyleState,
 } from './gdi-raster';
-import { isSvgContext } from './svg-capabilities';
+import { applyCosmeticWidth, isSvgContext } from './svg-capabilities';
 
 /**
  * Canvas-pixel shift that samples a fill at GDI's pixel centres with GDI's
@@ -351,7 +351,7 @@ export function applyGdiPenGeometry(ctx: CanvasContext, rCtx: EmfGdiReplayCtx): 
 		ctx.lineJoin = 'round';
 		ctx.setLineDash([]);
 	} else {
-		ctx.lineWidth = 1;
+		applyCosmeticWidth(ctx, state);
 		ctx.lineCap = 'butt';
 		ctx.lineJoin = 'miter';
 		ctx.miterLimit = 10;
@@ -413,7 +413,7 @@ export function strokeStyledCosmetic(
 	ctx.save();
 	try {
 		ctx.globalCompositeOperation = paint.gco;
-		ctx.lineWidth = 1;
+		applyCosmeticWidth(ctx, state);
 		ctx.lineCap = 'butt';
 		for (const pass of bk ? ['bk', 'fg'] : ['fg']) {
 			ctx.strokeStyle = rop2TransformColor(pass === 'bk' ? state.bkColor : state.penColor, paint.colorTransform);

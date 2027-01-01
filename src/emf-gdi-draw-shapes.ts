@@ -72,6 +72,7 @@ import {
 	type ArcKind,
 } from './emf-gdi-raster-shapes';
 import { gdiStrokeAlign, paintGdiShape, penLineWidth, penScale } from './emf-gdi-shape-paint';
+import { applyCosmeticWidth } from './svg-capabilities';
 import { invertAffine } from './emf-plus-exact-fill';
 import { isExactRop2Bitwise } from './emf-rop2-exact';
 import type { CanvasContext, DrawState, EmfGdiReplayCtx } from './emf-types';
@@ -499,7 +500,7 @@ function handleRectangle(rCtx: EmfGdiReplayCtx, dataOff: number, recSize: number
 			ctx.fillRect(x, y, w, h);
 			applyPen(ctx, state);
 			// The fast path only takes one-pixel (cosmetic) pens.
-			ctx.lineWidth = 1;
+			applyCosmeticWidth(ctx, state);
 			const align = gdiStrokeAlign(state, penScale(rCtx));
 			ctx.strokeRect(x + align, y + align, w, h);
 		}

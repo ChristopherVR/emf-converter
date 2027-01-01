@@ -25,6 +25,7 @@
 import { fixPoint, penDeviceWidth, arcRasterPath, ellipseRasterPath, rectRasterPath, roundRectRasterPath, penIsCosmetic, type ArcKind } from './emf-gdi-raster-shapes';
 import { gdiDeviceMatrix } from './emf-gdi-coord';
 import { gdiStrokeAlign, paintGdiShape, penLineWidth, penScale } from './emf-gdi-shape-paint';
+import { applyCosmeticWidth } from './svg-capabilities';
 import { applyBrush, applyPen, rop2Paint } from './emf-canvas-helpers';
 import { realizeBrush } from './emf-gdi-brush-pattern';
 import { flushRasterLayer } from './emf-gdi-raster-layer';
@@ -183,7 +184,7 @@ export function wmfRectangle(p: WmfPlayer, l: number, t: number, r: number, b: n
 		applyBrush(ctx, state);
 		ctx.fillRect(cr.x, cr.y, cr.w, cr.h);
 		applyPen(ctx, state);
-		ctx.lineWidth = 1;
+		applyCosmeticWidth(ctx, state);
 		const align = gdiStrokeAlign(state, penScale(rCtx));
 		ctx.strokeRect(cr.x + align, cr.y + align, cr.w, cr.h);
 		return;

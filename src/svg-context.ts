@@ -524,6 +524,7 @@ interface CtxState {
 	fillStyle: Paint;
 	strokeStyle: Paint;
 	lineWidth: number;
+	hairline: boolean;
 	lineDash: number[];
 	lineDashOffset: number;
 	lineCap: CanvasLineCap;
@@ -540,6 +541,8 @@ interface CtxState {
 
 /** Options for constructing an {@link SvgContext}. */
 export interface SvgContextOptions {
+	/** See `SvgConvertOptions.nonScalingHairlines`. */
+	nonScalingHairlines?: boolean;
 	/** Prefix for every generated element id (keep unique per page when inlining several SVGs). */
 	idPrefix?: string;
 	/**
@@ -577,6 +580,7 @@ export class SvgContext {
 	readonly shadow: CanvasContext | null;
 	/** See {@link SvgContextOptions.imageResampling}. */
 	readonly imageResampling: 'renderer' | 'exact';
+	private readonly nonScalingHairlines: boolean;
 	private readonly idPrefix: string;
 	private nextId = 0;
 	private state: CtxState;
@@ -598,12 +602,14 @@ export class SvgContext {
 		const shadow = options.shadow ?? null;
 		this.shadow = shadow && !(shadow instanceof SoftwareRasterContext) ? lazyCanvas(shadow, () => createTempCanvas(1, 1)?.ctx ?? null) : shadow;
 		this.imageResampling = options.imageResampling ?? 'renderer';
+		this.nonScalingHairlines = options.nonScalingHairlines === true;
 		this.idPrefix = options.idPrefix ?? 'emf-';
 		this.state = {
 			transform: [...IDENTITY],
 			fillStyle: '#000000',
 			strokeStyle: '#000000',
 			lineWidth: 1,
+			hairline: false,
 			lineDash: [],
 			lineDashOffset: 0,
 			lineCap: 'butt',
@@ -725,10 +731,16 @@ export class SvgContext {
 		// Canvas ignores non-positive / non-finite widths.
 		if (Number.isFinite(v) && v > 0) {
 			this.state.lineWidth = v;
+			this.state.hairline = false;
 			if (this.shadow) {
 				this.shadow.lineWidth = v;
 			}
 		}
+	}
+	/** Canvas ignores a width of zero. Its raster mirror always draws one pixel. */
+	setHairline(): void {
+		this.lineWidth = 1;
+		this.state.hairline = this.nonScalingHairlines;
 	}
 	get lineCap(): CanvasLineCap {
 		return this.state.lineCap;
@@ -1220,7 +1232,9 @@ export class SvgContext {
 		if (paint.opacity < 1) {
 			attrs['stroke-opacity'] = fmt(paint.opacity);
 		}
-		if (s.lineWidth !== 1) {
+		if (s.hairline) {
+			attrs['vector-effect'] = 'non-scaling-stroke';
+		} else if (s.lineWidth !== 1) {
 			attrs['stroke-width'] = fmt(s.lineWidth);
 		}
 		if (s.lineCap !== 'butt') {

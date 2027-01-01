@@ -247,6 +247,19 @@ describe('wmf-objects', () => {
 // ---------------------------------------------------------------------------
 
 describe('wmf-replay', () => {
+	it('distinguishes a zero-width outline from a one-unit outline when resizing SVG', async () => {
+		const outline = (width: number): Rec => [0x02fa, [0, width, 0, 0, 0]];
+		const buffer = buildWmf(
+			[outline(0), outline(1), select(0), rect(2, 2, 8, 8), select(1), rect(10, 2, 16, 8)],
+			[0, 0, 20, 20],
+		);
+		const svg = await convertMetafileToSvg(buffer, { dpiScale: 1, exactRasterOps: false, nonScalingHairlines: true });
+		const strokes = svg!.match(/<path [^>]*stroke="#000000"[^>]*>/g)!;
+		expect(strokes).toHaveLength(2);
+		expect(strokes[0]).toContain('vector-effect="non-scaling-stroke"');
+		expect(strokes[1]).not.toContain('vector-effect');
+	});
+
 	it('excludes the right and bottom device pixel of a Rectangle (GM_COMPATIBLE)', () => {
 		const data = play([brush(0x808080), nullPen, select(0), select(1), rect(2, 2, 8, 8)]);
 		// A null-pen rectangle fills left..right-2 (one pixel smaller again).

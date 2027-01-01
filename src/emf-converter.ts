@@ -269,6 +269,13 @@ export interface WebpConvertOptions extends EmfConvertOptions {
  */
 export interface SvgConvertOptions extends EmfConvertOptions {
 	/**
+	 * Keep vector strokes made with a zero-width GDI pen one CSS pixel
+	 * wide when the SVG is resized, using `vector-effect="non-scaling-stroke"`.
+	 * Other pens keep their logical widths. Default `false` for SVG consumers
+	 * that expect all strokes to scale with the drawing.
+	 */
+	nonScalingHairlines?: boolean;
+	/**
 	 * Evaluate raster operations that read the destination (exact ROP3 blits,
 	 * bitwise ROP2, pattern-brush fills combined through ROP2, and
 	 * `gdiAntialias: false` shapes) against a hidden raster mirror of the
@@ -1233,7 +1240,12 @@ export async function replayToSvgContext(
 				if (budget?.timed && shadow) {
 					meterCanvas(shadow, budget, false);
 				}
-				svg = new SvgContext(size.w, size.h, { shadow, idPrefix, imageResampling: opts.imageResampling });
+				svg = new SvgContext(size.w, size.h, {
+					shadow,
+					idPrefix,
+					imageResampling: opts.imageResampling,
+					nonScalingHairlines: opts.nonScalingHairlines,
+				});
 				return { ctx: svg as unknown as CanvasContext, width: size.w, height: size.h };
 			},
 			opts.exactRasterOps === false ? undefined : ensureNodeCanvasModule,
