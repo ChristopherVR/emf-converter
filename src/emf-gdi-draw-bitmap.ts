@@ -158,6 +158,8 @@ function drawSourceMapped(
 		roughened.add(rCtx);
 		console.warn('[emf-converter] A picture is stretched too far to be smoothed; it is drawn with the nearest pixels.');
 	}
+	// StretchDIBits leaves out what its bitmap does not have, but only of a plain copy and not in HALFTONE.
+	const skipMissing = req.dibOrigin === 'bottom-left' && req.plan.kind === 'copy' && mode !== HALFTONE;
 	const px =
 		halftone
 			? stretchHalftone(
@@ -168,7 +170,7 @@ function drawSourceMapped(
 					: undefined,
 				decoded.curves,
 			)
-			: stretchGdi(decoded.pixels, req.sx, req.sy, req.sw, req.sh, req.dw, req.dh, mode, part);
+			: stretchGdi(decoded.pixels, req.sx, req.sy, req.sw, req.sh, req.dw, req.dh, mode, part, skipMissing);
 	if (px.width === 0 || px.height === 0) {
 		return;
 	}
@@ -183,6 +185,16 @@ function drawSourceMapped(
 	target.globalCompositeOperation = 'source-over';
 	canvasDrawImage(target, tile.canvas, Math.round(dLeft) + (part?.x ?? 0), Math.round(dTop) + (part?.y ?? 0), px.width, px.height);
 	target.restore();
+}
+
+/** Whether a run of pixels (a negative length is mirrored) asks for some that a bitmap of `size` does not have. */
+function reachesOver(start: number, length: number, size: number): boolean {
+	return Math.min(start, start + length) < 0 || Math.max(start, start + length) > size;
+}
+
+/** Whether no pixel of the source rect is in the bitmap: then GDI paints nothing in any stretch mode. */
+function liesBeside({ sx, sy, sw, sh }: BlitRequest, { width, height }: { width: number; height: number }): boolean {
+	return Math.max(sx, sx + sw) <= 0 || Math.min(sx, sx + sw) >= width || Math.max(sy, sy + sh) <= 0 || Math.min(sy, sy + sh) >= height;
 }
 
 /** A decoded source DIB (top-down RGBA pixels). */
@@ -236,7 +248,9 @@ function decodeSource(
 		: undefined;
 	const curves = split?.curves;
 	let { sy } = req;
-	if (req.dibOrigin === 'bottom-left' && rCtx.view.getInt32(req.source.bmi + 8, true) > 0) {
+	// GDI counts the rows from below, and those of a top-down DIB only when some of them do not exist.
+	const bottomUp = rCtx.view.getInt32(req.source.bmi + 8, true) > 0;
+	if (req.dibOrigin === 'bottom-left' && (bottomUp || reachesOver(sy, req.sh, image.height))) {
 		sy = image.height - sy - req.sh;
 	}
 	return {
@@ -668,7 +682,7 @@ function executeBlit(rCtx: EmfGdiReplayCtx, request: BlitRequest): void {
 			return;
 		case 'copy': {
 			const decoded = decodeSource(rCtx, req);
-			if (decoded) {
+			if (decoded && !(req.dibOrigin === 'bottom-left' && liesBeside(decoded.req, decoded.decoded.pixels))) {
 				drawSourceMapped(rCtx, ctx, decoded.decoded, decoded.req, 0, 0);
 			}
 			return;
@@ -801,10 +815,10 @@ function handleStretchDibits(
 	if (recSize < 80) {
 		return true;
 	}
-	let xDest = view.getInt32(dataOff + 16, true);
-	let yDest = view.getInt32(dataOff + 20, true);
-	let cxDest = view.getInt32(dataOff + 64, true);
-	let cyDest = view.getInt32(dataOff + 68, true);
+	const xDest = view.getInt32(dataOff + 16, true);
+	const yDest = view.getInt32(dataOff + 20, true);
+	const cxDest = view.getInt32(dataOff + 64, true);
+	const cyDest = view.getInt32(dataOff + 68, true);
 	const rop = view.getUint32(dataOff + 60, true);
 	const source = sourceOf(
 		offset,
@@ -814,28 +828,10 @@ function handleStretchDibits(
 		view.getUint32(dataOff + 52, true),
 		view.getUint32(dataOff + 56, true),
 	);
-	let sx = view.getInt32(dataOff + 24, true);
-	let sy = view.getInt32(dataOff + 28, true);
-	let sw = view.getInt32(dataOff + 32, true);
-	let sh = view.getInt32(dataOff + 36, true);
-	// Of a source rect that reaches over the DIB, GDI draws the part that exists and leaves the rest
-	// of the destination as it was.
-	if (source && view.getUint32(source.bmi, true) >= 40 && sw > 0 && sh > 0) {
-		const width = view.getInt32(source.bmi + 4, true);
-		const height = Math.abs(view.getInt32(source.bmi + 8, true));
-		const left = Math.max(0, sx);
-		const right = Math.min(width, sx + sw);
-		const bottom = Math.max(0, sy);
-		const top = Math.min(height, sy + sh);
-		if (right <= left || top <= bottom) {
-			return true;
-		}
-		xDest += ((left - sx) * cxDest) / sw;
-		cxDest *= (right - left) / sw;
-		yDest += ((sy + sh - top) * cyDest) / sh;
-		cyDest *= (top - bottom) / sh;
-		[sx, sy, sw, sh] = [left, bottom, right - left, top - bottom];
-	}
+	const sx = view.getInt32(dataOff + 24, true);
+	const sy = view.getInt32(dataOff + 28, true);
+	const sw = view.getInt32(dataOff + 32, true);
+	const sh = view.getInt32(dataOff + 36, true);
 	if (hasWorldRotation(rCtx)) {
 		executeRotatedBlit(rCtx, xDest, yDest, cxDest, cyDest, rop, source, sx, sy, sw, sh, 'bottom-left', true);
 		return true;
