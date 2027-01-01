@@ -54,6 +54,7 @@ it.each([
 	['Arabic', '\u0633\u0644\u0627\u0645'],
 	['Hebrew', '\u05e9\u05dc\u05d5\u05dd'],
 	['accents apart from their letters', 'e\u0301a'],
+	['half-width voicing marks', '\uff76\uff9e\uff8a\uff9f'],
 	['a tab', 'a\tb'],
 ])('keeps letters that change with their neighbours apart: %s', async (_, text) => {
 	const runs = await elements(0, text, [...text].map(() => 20));

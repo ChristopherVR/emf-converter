@@ -368,10 +368,11 @@ export class SvgPattern {
 type Paint = string | SvgGradient | SvgPattern;
 
 /**
- * Marks, scripts whose letters join or change places, their presentation forms and characters of two code units; also
+ * Marks (also the half-width voicing marks of katakana, which Chrome joins to the letter before), scripts whose letters
+ * join or change places, their presentation forms and characters of two code units; also
  * controls and characters without a glyph, which a viewer may leave out, and then the letters after them take wrong places.
  */
-const SHAPED = /[\p{C}\u2028\u2029\p{M}\u0590-\u1cff\ud800-\udfff\ufb00-\ufdff\ufe70-\ufeff\u{10000}-\u{10ffff}]/u;
+const SHAPED = /[\p{C}\u2028\u2029\p{M}\u0590-\u1cff\ud800-\udfff\ufb00-\ufdff\ufe70-\ufeff\uff9e\uff9f\u{10000}-\u{10ffff}]/u;
 
 // ---------------------------------------------------------------------------
 // Paths
