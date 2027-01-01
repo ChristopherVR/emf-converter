@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 This file is generated from [Conventional Commits](https://www.conventionalcommits.org)
 by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [5.2.0](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.2.0) - 2027-01-01
+
+### Features
+
+- **svg:** Optionally keep zero-width GDI pens one pixel wide ([cf5a28a](https://github.com/ChristopherVR/emf-converter/commit/cf5a28a9bb19032ef7895ebd3e7114793ed5e129))
+
 ## [5.1.4](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.1.4) - 2026-12-31
 
 ### Build & CI
