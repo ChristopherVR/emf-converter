@@ -550,6 +550,8 @@ interface CtxState {
 export interface SvgContextOptions {
 	/** See `SvgConvertOptions.nonScalingHairlines`. */
 	nonScalingHairlines?: boolean;
+	/** See `SvgConvertOptions.textPositionLists`. */
+	textPositionLists?: boolean;
 	/** Prefix for every generated element id (keep unique per page when inlining several SVGs). */
 	idPrefix?: string;
 	/**
@@ -588,6 +590,7 @@ export class SvgContext {
 	/** See {@link SvgContextOptions.imageResampling}. */
 	readonly imageResampling: 'renderer' | 'exact';
 	private readonly nonScalingHairlines: boolean;
+	private readonly textPositionLists: boolean;
 	private readonly idPrefix: string;
 	private nextId = 0;
 	private state: CtxState;
@@ -610,6 +613,7 @@ export class SvgContext {
 		this.shadow = shadow && !(shadow instanceof SoftwareRasterContext) ? lazyCanvas(shadow, () => createTempCanvas(1, 1)?.ctx ?? null) : shadow;
 		this.imageResampling = options.imageResampling ?? 'renderer';
 		this.nonScalingHairlines = options.nonScalingHairlines === true;
+		this.textPositionLists = options.textPositionLists === true;
 		this.idPrefix = options.idPrefix ?? 'emf-';
 		this.state = {
 			transform: [...IDENTITY],
@@ -1440,11 +1444,12 @@ export class SvgContext {
 	}
 
 	/**
-	 * Paints every letter of `text` at a place of its own, as one element with lists of places. Letters that change with
-	 * their neighbours, such as Arabic ones, and characters of two code units stay elements of their own.
+	 * Paints every letter of `text` at a place of its own: as elements of their own, or with `textPositionLists` as one
+	 * element with lists of places. Letters that change with their neighbours, such as Arabic ones, and characters of two
+	 * code units stay elements of their own even then.
 	 */
 	fillLetters(text: string, xs: readonly number[], ys: readonly number[]): void {
-		if (SHAPED.test(text) || ![...xs, ...ys].every(Number.isFinite)) {
+		if (!this.textPositionLists || SHAPED.test(text) || ![...xs, ...ys].every(Number.isFinite)) {
 			for (let i = 0; i < text.length; i++) {
 				this.fillText(text[i], xs[i], ys[i]);
 			}

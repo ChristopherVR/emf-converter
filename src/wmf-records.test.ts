@@ -465,13 +465,13 @@ describe('wmf-text', () => {
 	it('sums ExtTextOut advances per decoded character and keeps the device page after RestoreDC', async () => {
 		const text = new Uint8Array([10, 0, 10, 0, 4, 0, 0, 0, 0xd6, 0xd0, 0xce, 0xc4, 14, 0, 16, 0, 18, 0, 22, 0]);
 		const buffer = buildWmf([[0x02fb, ansiFont(1)], select(0), [0x001e, []], [0x02fb, ansiFont(128)], select(1), [0x0127, [0xffff]], [0x0a32, text]], [0, 0, 100, 50]);
-		const svg = await convertMetafileToSvg(buffer, { wmfAnsiCodePage: 936 });
+		const svg = await convertMetafileToSvg(buffer, { wmfAnsiCodePage: 936, textPositionLists: true });
 		expect(svg).toMatch(/<text x="10 40"[^>]*>中文</);
 	});
 	it('decodes a multibyte Johab run and sums byte advances per character', async () => {
 		const buffer = buildWmf([], [0, 0, 100, 50]);
 		const view = new DataView(buffer);
-		const ctx = new SvgContext(100, 50);
+		const ctx = new SvgContext(100, 50, { textPositionLists: true });
 		const p = createWmfPlayer(view, ctx, parseWmfHeader(view)!, 100, 50);
 		p.rCtx.state.fontDetails = { ...p.rCtx.state.fontDetails!, charSet: 130 };
 		const record = new DataView(new ArrayBuffer(18));

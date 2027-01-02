@@ -25,13 +25,13 @@ function emf(letterWidth: number, text: string, dx: number[], face: string): Arr
 	return view.buffer as ArrayBuffer;
 }
 
-const elements = async (width: number, text = 'KC11', dx = [19, 21, 16, 16], face = 'Arial') => {
+const elements = async (width: number, text = 'KC11', dx = [19, 21, 16, 16], face = 'Arial', textPositionLists = true) => {
 	const found: SvgNode[] = [];
 	const visit = (node: SvgNode) => {
 		if (node.tag === 'text') found.push(node);
 		node.children?.forEach(visit);
 	};
-	visit((await convertMetafileToSvgTree(emf(width, text, dx, face)))!);
+	visit((await convertMetafileToSvgTree(emf(width, text, dx, face), { textPositionLists }))!);
 	return found;
 };
 
@@ -43,6 +43,11 @@ const texts = async (...args: Parameters<typeof elements>) =>
 		expect(places).toHaveLength(node.text!.length);
 		return places.map((x, i) => ({ ...node, text: node.text![i], attrs: { ...node.attrs, x } }));
 	});
+
+it('writes an element for each letter unless lists of places are asked for', async () => {
+	const runs = await elements(0, 'KC11', [19, 21, 16, 16], 'Arial', false);
+	expect(runs.map(({ text, attrs }) => [text, attrs.x])).toEqual([['K', '10'], ['C', '29'], ['1', '50'], ['1', '66']]);
+});
 
 it('writes letters with places of their own as one element', async () => {
 	const [run, ...rest] = await elements(0, 'fi KC', [10, 11, 12, 13, 14]);
