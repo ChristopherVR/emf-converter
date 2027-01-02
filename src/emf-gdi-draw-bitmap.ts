@@ -158,6 +158,8 @@ function drawSourceMapped(
 		roughened.add(rCtx);
 		console.warn('[emf-converter] A picture is stretched too far to be smoothed; it is drawn with the nearest pixels.');
 	}
+	// StretchDIBits leaves out what its bitmap does not have, but only of a plain copy and not in HALFTONE.
+	const skipMissing = req.dibOrigin === 'bottom-left' && req.plan.kind === 'copy' && mode !== HALFTONE;
 	const px =
 		halftone
 			? stretchHalftone(
@@ -168,7 +170,7 @@ function drawSourceMapped(
 					: undefined,
 				decoded.curves,
 			)
-			: stretchGdi(decoded.pixels, req.sx, req.sy, req.sw, req.sh, req.dw, req.dh, mode, part);
+			: stretchGdi(decoded.pixels, req.sx, req.sy, req.sw, req.sh, req.dw, req.dh, mode, part, skipMissing);
 	if (px.width === 0 || px.height === 0) {
 		return;
 	}
@@ -183,6 +185,16 @@ function drawSourceMapped(
 	target.globalCompositeOperation = 'source-over';
 	canvasDrawImage(target, tile.canvas, Math.round(dLeft) + (part?.x ?? 0), Math.round(dTop) + (part?.y ?? 0), px.width, px.height);
 	target.restore();
+}
+
+/** Whether a run of pixels (a negative length is mirrored) asks for some that a bitmap of `size` does not have. */
+function reachesOver(start: number, length: number, size: number): boolean {
+	return Math.min(start, start + length) < 0 || Math.max(start, start + length) > size;
+}
+
+/** Whether no pixel of the source rect is in the bitmap: then GDI paints nothing in any stretch mode. */
+function liesBeside({ sx, sy, sw, sh }: BlitRequest, { width, height }: { width: number; height: number }): boolean {
+	return Math.max(sx, sx + sw) <= 0 || Math.min(sx, sx + sw) >= width || Math.max(sy, sy + sh) <= 0 || Math.min(sy, sy + sh) >= height;
 }
 
 /** A decoded source DIB (top-down RGBA pixels). */
@@ -236,7 +248,9 @@ function decodeSource(
 		: undefined;
 	const curves = split?.curves;
 	let { sy } = req;
-	if (req.dibOrigin === 'bottom-left' && rCtx.view.getInt32(req.source.bmi + 8, true) > 0) {
+	// GDI counts the rows from below, and those of a top-down DIB only in a plain copy of rows that do not all exist.
+	const bottomUp = rCtx.view.getInt32(req.source.bmi + 8, true) > 0;
+	if (req.dibOrigin === 'bottom-left' && (bottomUp || (req.plan.kind === 'copy' && reachesOver(sy, req.sh, image.height)))) {
 		sy = image.height - sy - req.sh;
 	}
 	return {
@@ -668,7 +682,7 @@ function executeBlit(rCtx: EmfGdiReplayCtx, request: BlitRequest): void {
 			return;
 		case 'copy': {
 			const decoded = decodeSource(rCtx, req);
-			if (decoded) {
+			if (decoded && !(req.dibOrigin === 'bottom-left' && liesBeside(decoded.req, decoded.decoded.pixels))) {
 				drawSourceMapped(rCtx, ctx, decoded.decoded, decoded.req, 0, 0);
 			}
 			return;

@@ -94,8 +94,9 @@ export function axisSamples(
 /**
  * Stretches the source rect (`sx`,`sy`,`sw`,`sh`, negative extents mirror)
  * of `src` onto a `dw` x `dh` destination (negative extents mirror), using
- * GDI's rules for `mode`. Pixels outside `src` read as black. With `part`
- * the result is only that rectangle of the destination.
+ * GDI's rules for `mode`. Pixels outside `src` read as black, or are left
+ * out with `skipMissing`: what has no other source is transparent. With
+ * `part` the result is only that rectangle of the destination.
  */
 export function stretchGdi(
 	src: Pixels,
@@ -107,6 +108,7 @@ export function stretchGdi(
 	dh: number,
 	mode: number,
 	part?: { x: number; y: number; w: number; h: number },
+	skipMissing = false,
 ): Pixels {
 	const fullW = Math.max(0, Math.round(Math.abs(dw)));
 	const fullH = Math.max(0, Math.round(Math.abs(dh)));
@@ -134,6 +136,9 @@ export function stretchGdi(
 			let first = true;
 			for (const yy of ys) {
 				for (const xx of xs) {
+					if (skipMissing && (xx < 0 || yy < 0 || xx >= src.width || yy >= src.height)) {
+						continue;
+					}
 					const p = read(xx, yy);
 					if (mode === BLACKONWHITE) {
 						v &= p;
@@ -149,7 +154,7 @@ export function stretchGdi(
 			data[o] = (v >> 16) & 0xff;
 			data[o + 1] = (v >> 8) & 0xff;
 			data[o + 2] = v & 0xff;
-			data[o + 3] = 255;
+			data[o + 3] = skipMissing && first ? 0 : 255;
 		}
 	}
 	return { width: W, height: H, data };

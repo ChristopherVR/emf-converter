@@ -422,6 +422,7 @@ Returns `Promise<string | null>`, a `data:image/jpeg;base64,...` URL (`null` in 
 | `gdiAntialias` | `boolean` | `true` (SVG) | `false` embeds Windows' aliased GDI shape pixels as image patches instead of smooth vector edges |
 | `exactRasterOps` | `boolean` | `true` | `false` skips the raster mirror and expresses destination-reading raster ops with SVG `mix-blend-mode` equivalents |
 | `nonScalingHairlines` | `boolean` | `false` | Keep vector strokes drawn with a zero-width GDI pen one CSS pixel wide as the SVG is resized. Uses `vector-effect="non-scaling-stroke"`. A one-unit pen still scales with the picture. |
+| `textPositionLists` | `boolean` | `false` | Write a text whose letters have places of their own as one `<text>` with lists of places in `x` and `y` instead of an element for each letter. The SVG is much smaller. Browsers read such lists; leave it off for a reader that takes only the first number. |
 | `imageResampling` | `'renderer' \| 'exact'` | `'renderer'` | `'exact'` bakes EMF+ `DrawImage` at device resolution with GDI+'s resampling kernel instead of letting the SVG renderer scale the original image |
 | `includeSize` | `boolean` | `true` | Emit `width`/`height` on the root `<svg>` (`viewBox` is always emitted); `false` gives a fluid SVG |
 | `idPrefix` | `string` | `emf1-`, `emf2-`, ... | Prefix for generated element ids; keep it unique per inlined SVG |

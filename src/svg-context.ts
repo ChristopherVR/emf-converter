@@ -367,6 +367,13 @@ export class SvgPattern {
 
 type Paint = string | SvgGradient | SvgPattern;
 
+/**
+ * Marks (also the half-width voicing marks of katakana, which Chrome joins to the letter before), scripts whose letters
+ * join or change places, their presentation forms and characters of two code units; also
+ * controls and characters without a glyph, which a viewer may leave out, and then the letters after them take wrong places.
+ */
+const SHAPED = /[\p{C}\u2028\u2029\p{M}\u0590-\u1cff\ud800-\udfff\ufb00-\ufdff\ufe70-\ufeff\uff9e\uff9f\u{10000}-\u{10ffff}]/u;
+
 // ---------------------------------------------------------------------------
 // Paths
 // ---------------------------------------------------------------------------
@@ -543,6 +550,8 @@ interface CtxState {
 export interface SvgContextOptions {
 	/** See `SvgConvertOptions.nonScalingHairlines`. */
 	nonScalingHairlines?: boolean;
+	/** See `SvgConvertOptions.textPositionLists`. */
+	textPositionLists?: boolean;
 	/** Prefix for every generated element id (keep unique per page when inlining several SVGs). */
 	idPrefix?: string;
 	/**
@@ -581,6 +590,7 @@ export class SvgContext {
 	/** See {@link SvgContextOptions.imageResampling}. */
 	readonly imageResampling: 'renderer' | 'exact';
 	private readonly nonScalingHairlines: boolean;
+	private readonly textPositionLists: boolean;
 	private readonly idPrefix: string;
 	private nextId = 0;
 	private state: CtxState;
@@ -603,6 +613,7 @@ export class SvgContext {
 		this.shadow = shadow && !(shadow instanceof SoftwareRasterContext) ? lazyCanvas(shadow, () => createTempCanvas(1, 1)?.ctx ?? null) : shadow;
 		this.imageResampling = options.imageResampling ?? 'renderer';
 		this.nonScalingHairlines = options.nonScalingHairlines === true;
+		this.textPositionLists = options.textPositionLists === true;
 		this.idPrefix = options.idPrefix ?? 'emf-';
 		this.state = {
 			transform: [...IDENTITY],
@@ -1427,15 +1438,39 @@ export class SvgContext {
 	/** `width` stretches or condenses the text, letters and all, by the measure of whatever font the viewer has. */
 	fillText(text: string, x: number, y: number, maxWidth?: number, width?: number): void {
 		this.shadow?.fillText(text, x, y, maxWidth as number);
-		if (!text || ![x, y].every(Number.isFinite)) {
+		if (Number.isFinite(x) && Number.isFinite(y)) {
+			this.emitText(text, fmt(x), fmt(y), maxWidth, width);
+		}
+	}
+
+	/**
+	 * Paints every letter of `text` at a place of its own: as elements of their own, or with `textPositionLists` as one
+	 * element with lists of places. Letters that change with their neighbours, such as Arabic ones, and characters of two
+	 * code units stay elements of their own even then.
+	 */
+	fillLetters(text: string, xs: readonly number[], ys: readonly number[]): void {
+		if (!this.textPositionLists || SHAPED.test(text) || ![...xs, ...ys].every(Number.isFinite)) {
+			for (let i = 0; i < text.length; i++) {
+				this.fillText(text[i], xs[i], ys[i]);
+			}
 			return;
 		}
-		const paint = this.resolvePaint(this.state.fillStyle, IDENTITY);
+		if (this.shadow) {
+			for (let i = 0; i < text.length; i++) {
+				this.shadow.fillText(text[i], xs[i], ys[i]);
+			}
+		}
+		const level = ys.every((y) => y === ys[0]);
+		this.emitText(text, xs.map(fmt).join(' '), level ? fmt(ys[0]) : ys.map(fmt).join(' '));
+	}
+
+	private emitText(text: string, x: string, y: string, maxWidth?: number, width?: number): void {
+		const paint = text ? this.resolvePaint(this.state.fillStyle, IDENTITY) : null;
 		if (!paint) {
 			return;
 		}
 		const font = parseFont(this.state.font);
-		const attrs: SvgNode['attrs'] = { x: fmt(x), y: fmt(y) };
+		const attrs: SvgNode['attrs'] = { x, y };
 		const m = this.state.transform;
 		if (!isIdentity(m)) {
 			attrs.transform = matrixAttr(m);

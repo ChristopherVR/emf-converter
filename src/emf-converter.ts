@@ -276,6 +276,13 @@ export interface SvgConvertOptions extends EmfConvertOptions {
 	 */
 	nonScalingHairlines?: boolean;
 	/**
+	 * Write a text whose letters have places of their own as one `<text>` with lists of places in `x` and
+	 * `y`, which is much smaller than an element for each letter. Letters that change with their neighbours,
+	 * such as Arabic ones, stay apart. Default `false`: a reader that takes only the first number of such a
+	 * list would lose the places of the other letters. Browsers read them.
+	 */
+	textPositionLists?: boolean;
+	/**
 	 * Evaluate raster operations that read the destination (exact ROP3 blits,
 	 * bitwise ROP2, pattern-brush fills combined through ROP2, and
 	 * `gdiAntialias: false` shapes) against a hidden raster mirror of the
@@ -1245,6 +1252,7 @@ export async function replayToSvgContext(
 					idPrefix,
 					imageResampling: opts.imageResampling,
 					nonScalingHairlines: opts.nonScalingHairlines,
+					textPositionLists: opts.textPositionLists,
 				});
 				return { ctx: svg as unknown as CanvasContext, width: size.w, height: size.h };
 			},
