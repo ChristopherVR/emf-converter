@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 This file is generated from [Conventional Commits](https://www.conventionalcommits.org)
 by [git-cliff](https://git-cliff.org); do not edit it by hand.
 
+## [5.3.0](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.3.0) - 2027-01-02
+
+### Features
+
+- Leave out missing bitmap parts as GDI does, and offer letter lists (#50) ([6bccee9](https://github.com/ChristopherVR/emf-converter/commit/6bccee9630eb64220539163af2521c0b01adecd1))
+
 ## [5.2.0](https://github.com/ChristopherVR/emf-converter/releases/tag/v5.2.0) - 2027-01-01
 
 ### Features
