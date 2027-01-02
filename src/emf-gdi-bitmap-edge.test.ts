@@ -12,6 +12,7 @@ const H = 3;
 const SRCCOPY = 0x00cc0020;
 const PATCOPY = 0x00f00021;
 const NOTSRCCOPY = 0x00330008;
+const SRCPAINT = 0x00ee0086;
 const HALFTONE = 4;
 
 interface Options {
@@ -19,13 +20,15 @@ interface Options {
 	size?: readonly [number, number];
 	mode?: number;
 	rop?: number;
+	/** Whether the rows are stored from the top, the upper one blue. */
+	topDown?: boolean;
 }
 
-function metafile([sx, sy, sw, sh]: readonly number[], { size, mode = 1, rop = SRCCOPY }: Options = {}): ArrayBuffer {
+function metafile([sx, sy, sw, sh]: readonly number[], { size, mode = 1, rop = SRCCOPY, topDown = false }: Options = {}): ArrayBuffer {
 	const [width, height] = size ?? [sw * 10, sh * 10];
 	const bits = Buffer.alloc(W * H * 4);
 	for (let k = 0; k < W * H; k++) {
-		bits[k * 4 + 2] = 0xff;
+		bits[k * 4 + (topDown && k < W ? 0 : 2)] = 0xff;
 	}
 	const file = Buffer.alloc(108 + 12 + 120 + bits.length + 20);
 	const ints = (at: number, ...values: number[]): void =>
@@ -37,7 +40,7 @@ function metafile([sx, sy, sw, sh]: readonly number[], { size, mode = 1, rop = S
 	const r = 120;
 	ints(r, 81, 120 + bits.length, 0, 0, width - 1, height - 1, 0, 0, sx, sy, sw, sh);
 	ints(r + 48, 80, 40, 120, bits.length, 0, rop, width, height);
-	ints(r + 80, 40, W, H, 1 | (32 << 16), 0, bits.length);
+	ints(r + 80, 40, W, topDown ? -H : H, 1 | (32 << 16), 0, bits.length);
 	bits.copy(file, r + 120);
 	ints(r + 120 + bits.length, 14, 20, 0, 16, 20);
 	return file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength) as ArrayBuffer;
@@ -108,5 +111,14 @@ describe('a source rect that reaches over the bitmap', () => {
 			const { box } = await painted(metafile(source, { rop }));
 			expect(box).toEqual([0, 0, source[2] * 10, 30]);
 		}
+	});
+
+	// Of rows stored from the top GDI counts those of a plain copy from below when some do not exist, and of no other operation.
+	it.each([
+		['SRCCOPY', SRCCOPY, [0, 20, 40, 40]],
+		['SRCPAINT', SRCPAINT, [0, 10, 40, 30]],
+	] as const)('takes the rows of a top-down bitmap as GDI does for %s', async (_name, rop, red) => {
+		await ensureNodeCanvasModule();
+		expect((await painted(metafile([0, 0, 4, 4], { rop, topDown: true }))).red).toEqual(red);
 	});
 });

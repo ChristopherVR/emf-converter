@@ -248,9 +248,9 @@ function decodeSource(
 		: undefined;
 	const curves = split?.curves;
 	let { sy } = req;
-	// GDI counts the rows from below, and those of a top-down DIB only when some of them do not exist.
+	// GDI counts the rows from below, and those of a top-down DIB only in a plain copy of rows that do not all exist.
 	const bottomUp = rCtx.view.getInt32(req.source.bmi + 8, true) > 0;
-	if (req.dibOrigin === 'bottom-left' && (bottomUp || reachesOver(sy, req.sh, image.height))) {
+	if (req.dibOrigin === 'bottom-left' && (bottomUp || (req.plan.kind === 'copy' && reachesOver(sy, req.sh, image.height)))) {
 		sy = image.height - sy - req.sh;
 	}
 	return {
